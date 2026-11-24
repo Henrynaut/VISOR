@@ -1,0 +1,108 @@
+# Byte-compiled / cache
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyc
+*.pyo
+*.pyd
+.Python
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+.env/
+.conda/
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+*.pem
+secrets.*
+
+# OS / editor
+.DS_Store
+Thumbs.db
+Desktop.ini
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# MuJoCo / simulation artifacts
+*.mjb
+mjlog*
+*.msh.bak
+
+# Machine learning artifacts
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.h5
+*.hdf5
+*.safetensors
+wandb/
+runs/
+checkpoints/
+lightning_logs/
+mlruns/
+tensorboard/
+*.tb
+
+# Data & logs
+logs/
+log/
+data/raw/
+data/processed/
+*.csv.bak
+*.parquet.bak
+
+# Coverage / testing / packaging
+.coverage
+.coverage.*
+htmlcov/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+dist/
+build/
+*.egg-info/
+.eggs/
+*.egg
+pip-wheel-metadata/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# LaTeX build artifacts
+*.aux
+*.bbl
+*.blg
+*.fdb_latexmk
+*.fls
+*.lof
+*.lot
+*.out
+*.synctex.gz
+*.toc
+*.nav
+*.snm
+*.vrb
+*.bcf
+*.run.xml
+_minted*/
+*.pdf.bak
+
+# Temporary / OS scratch
+tmp/
+temp/
+*.tmp
+*.log
+*.bak
+*.cache
