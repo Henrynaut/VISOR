@@ -1,0 +1,110 @@
+{
+  "schema_version": "1.0",
+  "frame": "VISOR_RH_ENU_M",
+  "scenario": "crane",
+  "gravity_mps2": [0.0, 0.0, -1.62],
+  "dem": {
+    "file": "crane_dem.npy",
+    "dtype": "float32",
+    "rows": 384,
+    "cols": 384,
+    "size_xy_m": [100.0, 100.0],
+    "origin_xyz_m": [0.0, 0.0, 0.0],
+    "datum_alt_m": 0.0,
+    "sha256": "ad2d418435dbc78e51102bb6d98666f96b7dff423e47e7e7249df69be112057c"
+  },
+  "static_colliders": [
+    {
+      "id": "landing_pad",
+      "shape": "cylinder",
+      "pos_m": [-2.2, 0.0, 0.906],
+      "quat_wxyz": [1.0, 0.0, 0.0, 0.0],
+      "collidable": false,
+      "radius_m": 2.4,
+      "half_height_m": 0.006
+    },
+    {
+      "id": "stage_deck",
+      "shape": "box",
+      "pos_m": [1.282, -2.135, 1.26],
+      "quat_wxyz": [1.0, 0.0, 0.0, 0.0],
+      "collidable": true,
+      "half_extents_m": [0.62, 0.62, 0.04]
+    },
+    {
+      "id": "rock_0_g",
+      "shape": "ellipsoid",
+      "pos_m": [18.301, -42.619, 1.3033],
+      "quat_wxyz": [0.624348, 0.0, 0.0, 0.781146],
+      "collidable": true,
+      "half_extents_m": [0.618, 0.805, 0.598]
+    },
+    {
+      "id": "lander_deck",
+      "shape": "box",
+      "pos_m": [-2.2, 0.0, 2.15],
+      "quat_wxyz": [1.0, 0.0, 0.0, 0.0],
+      "collidable": true,
+      "half_extents_m": [1.1, 1.1, 0.12]
+    },
+    {
+      "id": "lander_geom_043",
+      "shape": "capsule",
+      "pos_m": [-1.0, 1.2, 1.525],
+      "quat_wxyz": [0.92941, 0.260956, -0.260956, 0.0],
+      "collidable": true,
+      "radius_m": 0.06,
+      "half_length_m": 0.7215
+    },
+    {
+      "id": "crane_pedestal",
+      "shape": "cylinder",
+      "pos_m": [-2.2, 0.0, 2.72],
+      "quat_wxyz": [1.0, 0.0, 0.0, 0.0],
+      "collidable": true,
+      "radius_m": 0.22,
+      "half_height_m": 0.45
+    },
+    {
+      "id": "boulder_sphere_0",
+      "shape": "sphere",
+      "pos_m": [6.2, -4.1, 1.2],
+      "quat_wxyz": [1.0, 0.0, 0.0, 0.0],
+      "collidable": true,
+      "radius_m": 0.45
+    },
+    {
+      "id": "berm_0",
+      "shape": "berm_segment",
+      "pos_m": [-6.575, 4.25, 0.0],
+      "quat_wxyz": [1.0, 0.0, 0.0, 0.0],
+      "collidable": true,
+      "half_length_m": 3.475,
+      "height_m": 0.5,
+      "sigma_m": 0.8,
+      "baked_in_dem": true
+    }
+  ],
+  "kinematic_entities": {
+    "carrier_0": {
+      "stp_actor": "LTV_Carrier_1",
+      "mujoco_body": "r0_chassis",
+      "sim_physics_in_ue": false
+    },
+    "crane_0": {
+      "stp_actor": "LSMS_Crane_1",
+      "mujoco_body": "lander",
+      "sim_physics_in_ue": false
+    },
+    "payload_0": {
+      "stp_actor": "Hab_Module_1",
+      "mujoco_body": "payload",
+      "sim_physics_in_ue": false
+    },
+    "hook_0": {
+      "stp_actor": "Crane_Hook_1",
+      "mujoco_body": "hook",
+      "sim_physics_in_ue": false
+    }
+  }
+}

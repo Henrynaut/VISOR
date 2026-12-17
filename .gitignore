@@ -106,3 +106,8 @@ temp/
 *.log
 *.bak
 *.cache
+
+# VISOR generated data & verification artifacts (never commit)
+data/
+*.csv
+verification_artifacts/
