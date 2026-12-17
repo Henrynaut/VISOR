@@ -14,6 +14,10 @@ Run:
     python visor.py --scenario crane --auto-demo
     python visor.py --capture-screenshots verification_artifacts
     python visor.py --capture-videos verification_artifacts/videos
+
+Space Teams PRO hybrid backend (MuJoCo physics server + STP visuals; see visor_modules/bridges/):
+    python visor.py --scenario all --export-stp-manifest stp_export     # <scenario>_dem.npy + _manifest.json
+    python visor.py --scenario crane --bridge stp --headless-bridge --auto-demo
 """
 
 from __future__ import annotations
@@ -25,6 +29,7 @@ from typing import Optional, Sequence
 
 import numpy as np
 
+from visor_modules.bridges.stp_bridge import STP_DEFAULT_CMD_PORT, STP_DEFAULT_HOST, STP_DEFAULT_PORT
 from visor_modules.config import (
     LATENCY_DEFAULT,
     LATENCY_MAX,
@@ -37,7 +42,8 @@ from visor_modules.state import SimSettings
 
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="VISOR Phase 1 MuJoCo testbed (SpaceOps 2027)")
-    p.add_argument("--scenario", choices=SCENARIOS, default="wander")
+    p.add_argument("--scenario", choices=SCENARIOS + ("all",), default="wander",
+                   help="scenario to run ('all' is only valid with --export-stp-manifest)")
     p.add_argument("--operator-id", default="op01")
     p.add_argument("--latency", type=float, default=LATENCY_DEFAULT, help="initial RTT seconds (0-8)")
     p.add_argument("--mode", choices=("visor", "baseline"), default="visor")
@@ -59,13 +65,84 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                    help="optional external bridge (default none: zero extra dependencies)")
     p.add_argument("--bridge-endpoint", default=None, metavar="HOST:PORT",
                    help="(stp) JSON/UDP endpoint; omitted = dry-run (no sockets)")
+    g = p.add_argument_group("Space Teams PRO hybrid backend (MuJoCo physics server + STP visuals)")
+    g.add_argument("--export-stp-manifest", metavar="OUT_DIR", default=None,
+                   help="write <scenario>_dem.npy (float32 m) + <scenario>_manifest.json for the selected "
+                        "scenario (or all three with --scenario all), then exit")
+    g.add_argument("--headless-bridge", action="store_true",
+                   help="(with --bridge stp) run MuJoCo without a window as the physics server, streaming "
+                        "STPFramePacket frames and polling reverse commands")
+    g.add_argument("--steps", type=int, metavar="N", default=0,
+                   help="(with --headless-bridge) stop after N 20 ms control frames (default 0 = run until Ctrl-C)")
+    g.add_argument("--stp-host", default=None, metavar="HOST",
+                   help=f"STP UDP host (default {STP_DEFAULT_HOST}); any --stp-*/--bridge-endpoint option or "
+                        "--headless-bridge makes --bridge stp live, otherwise it stays a socket-free dry-run")
+    g.add_argument("--stp-port", type=int, default=None, metavar="PORT",
+                   help=f"MuJoCo -> STP frame port (default {STP_DEFAULT_PORT})")
+    g.add_argument("--stp-cmd-port", type=int, default=None, metavar="PORT",
+                   help=f"STP -> MuJoCo command port MuJoCo listens on (default {STP_DEFAULT_CMD_PORT})")
+    g.add_argument("--stp-wait-terrain", action="store_true",
+                   help="(headless) wait for STP's terrain_ready handshake before stepping (default off: never blocks)")
+    g.add_argument("--stp-rate-hz", type=float, default=50.0, metavar="HZ",
+                   help="frame stream rate, clamped to 20-50 Hz (default 50 = every control frame)")
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--checkpoint", default=None, help="optional forecasting/ checkpoint for VISORPredictor")
     p.add_argument("--calibrate", action="store_true", help=argparse.SUPPRESS)
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    if args.scenario == "all" and not args.export_stp_manifest:
+        p.error("--scenario all is only valid with --export-stp-manifest")
+    if args.headless_bridge and args.bridge != "stp":
+        p.error("--headless-bridge requires --bridge stp")
+    return args
+
+
+def resolve_stp_endpoint(args: argparse.Namespace) -> Optional[str]:
+    """
+    ``HOST:PORT`` for a live STP link, or None for the socket-free dry-run. ``--bridge stp`` goes live
+    when ``--headless-bridge``, ``--bridge-endpoint`` or any ``--stp-host/-port/-cmd-port/-wait-terrain``
+    is given; explicit ``--stp-host`` / ``--stp-port`` override the endpoint's parts.
+    """
+    if args.bridge != "stp":
+        return args.bridge_endpoint
+    live = (args.headless_bridge or args.bridge_endpoint or args.stp_wait_terrain
+            or any(v is not None for v in (args.stp_host, args.stp_port, args.stp_cmd_port)))
+    if not live:
+        return None
+    ep_host, _, ep_port = (args.bridge_endpoint or "").rpartition(":")
+    host = args.stp_host or ep_host or STP_DEFAULT_HOST
+    port = args.stp_port if args.stp_port is not None else (int(ep_port) if ep_port else STP_DEFAULT_PORT)
+    return f"{host}:{port}"
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = parse_args(argv)
+    endpoint = resolve_stp_endpoint(args)
+    stp_live = args.bridge == "stp" and endpoint is not None
+    pure_physics = bool(args.headless_smoke or args.headless_bridge or args.export_stp_manifest)
+    settings = SimSettings(
+        scenario="wander" if args.scenario == "all" else args.scenario,
+        seed=args.seed,
+        latency_s=float(np.clip(args.latency, LATENCY_MIN, LATENCY_MAX)),
+        visor_on=args.mode == "visor",
+        delay_mode=args.delay.upper(),
+        auto_demo=args.auto_demo,
+        operator_id=args.operator_id,
+        checkpoint=args.checkpoint,
+        bridge=args.bridge,
+        bridge_endpoint=endpoint,
+        texture=not pure_physics,  # albedo is render-only; skip it for physics-only runs
+        stp_cmd_port=(args.stp_cmd_port if args.stp_cmd_port is not None else STP_DEFAULT_CMD_PORT) if stp_live else None,
+        stp_rate_hz=args.stp_rate_hz,
+        stp_wait_terrain=args.stp_wait_terrain,
+    )
+    if args.export_stp_manifest or args.headless_bridge:  # hybrid backend: MuJoCo + numpy only, no GLFW / renderer
+        from visor_modules.mujoco_sim.controller import run_export_stp_manifest, run_headless_bridge
+
+        if args.export_stp_manifest:
+            names = SCENARIOS if args.scenario == "all" else (args.scenario,)
+            return run_export_stp_manifest(settings, Path(args.export_stp_manifest), names)
+        return run_headless_bridge(settings, steps=args.steps)
+
     from visor_modules.mujoco_sim.capture import (
         capture_paper_figures,
         capture_screenshots,
@@ -76,20 +153,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     from visor_modules.mujoco_sim.renderer import VisorApp
     from visor_modules.mujoco_sim.scenarios import discover_moonbot_xmls
 
-    args = parse_args(argv)
-    settings = SimSettings(
-        scenario=args.scenario,
-        seed=args.seed,
-        latency_s=float(np.clip(args.latency, LATENCY_MIN, LATENCY_MAX)),
-        visor_on=args.mode == "visor",
-        delay_mode=args.delay.upper(),
-        auto_demo=args.auto_demo,
-        operator_id=args.operator_id,
-        checkpoint=args.checkpoint,
-        bridge=args.bridge,
-        bridge_endpoint=args.bridge_endpoint,
-        texture=not args.headless_smoke,  # albedo is render-only; skip it for physics smoke runs
-    )
     if args.calibrate:
         return run_calibration()
     if args.headless_smoke > 0:

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
-from typing import List, Sequence, Tuple
+from typing import Any, Dict, List, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -43,8 +43,11 @@ from visor_modules.config import (
     yaw_from_mat,
 )
 
+from visor_modules.bridges.stp_bridge import STP_SCHEMA_VERSION, SceneManifest, VISOR_FRAME
 from visor_modules.state import CameraState, ScenarioWorld
-from visor_modules.mujoco_sim.terrain import generate_heightfield, generate_worksite_heightfield
+from visor_modules.mujoco_sim.terrain import (
+    export_dem_npy, generate_heightfield, generate_worksite_heightfield,
+)
 
 ROVER_COLORS = [(0.20, 0.55, 0.85), (0.85, 0.35, 0.25), (0.30, 0.75, 0.45)]
 
@@ -854,3 +857,114 @@ def build_crane_world(rng: np.random.Generator) -> ScenarioWorld:
     return ScenarioWorld(
         "crane", xml, elevation, 1, cam, rover_spawns=[(cx, cy, carrier_yaw)], pad_level=TB_BASE
     )
+
+
+# ---------------------------------------------------------------------------
+# Space Teams PRO hybrid backend: kinematic entity map + scene manifest export
+# ---------------------------------------------------------------------------
+
+# entity id -> (MuJoCo body, default STP actor). Ids key ``entities`` in every STPFramePacket
+# and ``kinematic_entities`` in the scene manifest; STP actors are moved kinematically only.
+STP_ENTITY_MAP: Dict[str, Dict[str, Tuple[str, str]]] = {
+    "wander": {
+        "rover_0": ("r0_chassis", "LTV_Rover_1"),
+        "rover_1": ("r1_chassis", "LTV_Rover_2"),
+        "rover_2": ("r2_chassis", "LTV_Rover_3"),
+    },
+    "trailer": {
+        "rover_0": ("r0_chassis", "LTV_Tractor_1"),
+        "trailer_0": ("trailer", "Hab_Trailer_1"),
+    },
+    "crane": {
+        "carrier_0": ("r0_chassis", "LTV_Carrier_1"),
+        "crane_0": ("lander", "LSMS_Crane_1"),
+        "payload_0": ("payload", "Hab_Module_1"),
+        "hook_0": ("hook", "Crane_Hook_1"),
+    },
+}
+
+# Rover index -> entity id (affordance ghosts are keyed by rover index)
+STP_ROVER_ENTITY: Dict[str, Dict[int, str]] = {
+    "wander": {0: "rover_0", 1: "rover_1", 2: "rover_2"},
+    "trailer": {0: "rover_0"},
+    "crane": {0: "carrier_0"},
+}
+
+_BERM_HEIGHT_M = 0.50   # generate_worksite_heightfield defaults (berms are baked into the DEM)
+_BERM_SIGMA_M = 0.80
+
+
+def _static_colliders(sim: Any) -> List[Dict[str, Any]]:
+    """Welded-to-world geoms (boulders, habitat, lander / crane pedestal, stage) + berm segments."""
+    import mujoco  # lazy: only the exporter needs it
+
+    m, d = sim.model, sim.data
+    dims = {
+        int(mujoco.mjtGeom.mjGEOM_BOX): ("box", lambda s: {"half_extents_m": [s[0], s[1], s[2]]}),
+        int(mujoco.mjtGeom.mjGEOM_SPHERE): ("sphere", lambda s: {"radius_m": s[0]}),
+        int(mujoco.mjtGeom.mjGEOM_CAPSULE): ("capsule", lambda s: {"radius_m": s[0], "half_length_m": s[1]}),
+        int(mujoco.mjtGeom.mjGEOM_CYLINDER): ("cylinder", lambda s: {"radius_m": s[0], "half_height_m": s[1]}),
+        int(mujoco.mjtGeom.mjGEOM_ELLIPSOID): ("ellipsoid", lambda s: {"half_extents_m": [s[0], s[1], s[2]]}),
+    }
+    out: List[Dict[str, Any]] = []
+    quat = np.zeros(4)
+    for g in range(m.ngeom):
+        body = int(m.geom_bodyid[g])
+        if int(m.body_weldid[body]) != 0:
+            continue                                   # moves relative to the world
+        name = mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_GEOM, g) or ""
+        collidable = bool(int(m.geom_contype[g]) | int(m.geom_conaffinity[g]))
+        if int(m.geom_type[g]) not in dims or not (collidable or name == "landing_pad"):
+            continue
+        shape, size_fn = dims[int(m.geom_type[g])]
+        mujoco.mju_mat2Quat(quat, d.geom_xmat[g])
+        owner = (mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_BODY, body) or "static") if body else "static"
+        entry: Dict[str, Any] = {
+            "id": name or f"{owner}_geom_{g:03d}",
+            "shape": shape,
+            "pos_m": [round(float(v), 4) for v in d.geom_xpos[g]],
+            "quat_wxyz": [round(float(v), 6) for v in quat],
+            "collidable": collidable,
+        }
+        entry.update({k: ([round(float(x), 4) for x in v] if isinstance(v, list) else round(float(v), 4))
+                      for k, v in size_fn([float(x) for x in m.geom_size[g]]).items()})
+        out.append(entry)
+    for k, (x0, y0, x1, y1) in enumerate(sim.world.berms):   # trailer-scenario regolith berms
+        yaw = math.atan2(y1 - y0, x1 - x0)
+        out.append({
+            "id": f"berm_{k}", "shape": "berm_segment",
+            "pos_m": [round(0.5 * (x0 + x1), 4), round(0.5 * (y0 + y1), 4), 0.0],
+            "quat_wxyz": [round(math.cos(0.5 * yaw), 6), 0.0, 0.0, round(math.sin(0.5 * yaw), 6)],
+            "collidable": True,
+            "half_length_m": round(0.5 * math.hypot(x1 - x0, y1 - y0), 4),
+            "height_m": _BERM_HEIGHT_M, "sigma_m": _BERM_SIGMA_M, "baked_in_dem": True,
+        })
+    return out
+
+
+def build_scene_manifest(sim: Any, dem) -> SceneManifest:
+    """``SceneManifest`` for a built ``VisorSim`` (``dem`` = :class:`DemMetadata` of the exported file)."""
+    return SceneManifest(
+        schema_version=STP_SCHEMA_VERSION,
+        frame=VISOR_FRAME,
+        scenario=sim.scenario,
+        gravity_mps2=[float(v) for v in sim.model.opt.gravity],
+        dem=dem,
+        static_colliders=_static_colliders(sim),
+        kinematic_entities={
+            eid: {"stp_actor": actor, "mujoco_body": body, "sim_physics_in_ue": False}
+            for eid, (body, actor) in STP_ENTITY_MAP[sim.scenario].items()
+        },
+    )
+
+
+def export_scene_manifest(sim: Any, out_dir: Union[str, Path]) -> Tuple[Path, Path]:
+    """
+    Write ``<scenario>_dem.npy`` + ``<scenario>_manifest.json`` for a built ``VisorSim`` into ``out_dir``.
+    Returns ``(dem_path, manifest_path)``.
+    """
+    out_dir = Path(out_dir)
+    dem = export_dem_npy(sim.world.elevation, out_dir, sim.scenario)
+    manifest = build_scene_manifest(sim, dem)
+    path = manifest.to_json_file(out_dir / f"{sim.scenario}_manifest.json")
+    return out_dir / dem.file, path

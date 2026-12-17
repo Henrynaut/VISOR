@@ -87,6 +87,7 @@ VISOR/
 ├── visor.py                      # Slim CLI entrypoint (all existing flags; MuJoCo + GLFW live under visor_modules/mujoco_sim)
 ├── SCHEMA.md                     # Frozen telemetry schema (10 Hz, 5 s lookback, 1-8 s horizon)
 ├── README.md                     # Project overview, controls, and roadmap
+├── tests/                        # unittest suite (python -m unittest discover -s tests -v)
 ├── Images/
 │   └── earlyScenarioDraft.jpeg   # Scenario A & B concept diagram
 ├── References/                   # SpaceOps 2027 literature corpus, references.bib, LITERATURE_REVIEW.md
@@ -100,11 +101,16 @@ VISOR/
 │   ├── bridges/                  # Space Teams PRO / SpaceTeamsROS adapters (rclpy imported lazily)
 │   │   ├── base.py               # Abstract SimBridge interface
 │   │   ├── ros2_bridge.py        # ROS 2 topic adapter
-│   │   └── stp_bridge.py         # Unreal Chaos coordinate and constraint adapter
+│   │   ├── stp_bridge.py         # Hybrid-backend adapter: RH-ENU-m <-> UE-LH-cm transforms, STPFramePacket, scene manifest, UDP
+│   │   └── schemas/              # Canonical JSON wire contracts for Space Teams PRO / Unreal
+│   │       ├── stp_frame_packet.example.json     # MuJoCo -> STP poses, articulations, overlays (20-50 Hz)
+│   │       ├── stp_scene_manifest.example.json   # Shared DEM + static colliders + kinematic entity ids
+│   │       └── stp_command_packet.example.json   # STP -> MuJoCo commands + terrain_ready handshake
 │   └── mujoco_sim/               # Isolated MuJoCo + GLFW layer (not imported by STP tools)
-│       ├── terrain.py            # Procedural regolith albedo, heightfield, lighting helpers
-│       ├── scenarios.py          # Wander, Scenario A trailer docking, Scenario B crane offload
-│       ├── controller.py         # mj_ray / IMU / tendon sensing, grounding pre-settle, demos
+│       ├── terrain.py            # Procedural regolith albedo, heightfield, shared-DEM export / load_external_dem
+│       ├── scenarios.py          # Wander, Scenario A trailer docking, Scenario B crane offload, STP manifest export
+│       ├── controller.py         # mj_ray / IMU / tendon sensing, grounding pre-settle, demos, headless STP physics server
+│       ├── stp_sync.py           # MjData -> STPFramePacket (pose / hitch / crane / overlay extraction)
 │       ├── renderer.py           # OverlayRenderer, HiDPI HudRenderer, VisorApp
 │       └── capture.py            # PNG capture, --paper-figures, --capture-videos + storyboards
 └── forecasting/                  # Standalone ML package (zero MuJoCo imports in core modules)
@@ -140,7 +146,20 @@ VISOR/
 * **PyTorch-to-CUDA Pipeline:** Experimentation and MVP integration run in pure PyTorch with a NumPy kinematic fallback in `visor.py`. Once tensor shapes freeze in early January, bottleneck operations transition to custom CUDA kernels benchmarked on TAMU HPRC A100 GPUs.
 
 ### 3. Phase 2 Operational Twin (Space Teams PRO + `SpaceTeamsROS`)
-In January, the MuJoCo state loop swaps cleanly for **Space Teams PRO (Unreal Engine Chaos Physics)** over `SpaceTeamsROS`, adding high-fidelity lunar south pole DEMs, 1 to 5 degree sun elevation lighting, Unreal `UPhysicsConstraintComponent` + `UCableComponent` crane dynamics, and a configurable ROS 2 Latency & Comm-Loss Node across the full round-trip sweep (`0 s`, `2.6 s`, `4.0 s`, and `6.0 to 8.0 s` RTT).
+In January, Space Teams PRO (Unreal Engine) joins over `SpaceTeamsROS`, adding high-fidelity lunar south pole DEMs, 1 to 5 degree sun elevation lighting, photorealistic rendering, and a configurable ROS 2 Latency & Comm-Loss Node across the full round-trip sweep (`0 s`, `2.6 s`, `4.0 s`, and `6.0 to 8.0 s` RTT).
+
+**Hybrid Backend Strategy (MuJoCo physics + STP visuals).** Instead of re-implementing the articulated trailer hitch and crane cable / pendulum dynamics in Unreal Chaos Physics (and then re-validating them against the MuJoCo-trained forecasting model), MuJoCo keeps running, headless, as the single physics server, while Space Teams PRO is the photorealistic renderer, camera rig, and 3D VISOR overlay display:
+
+```text
+MuJoCo (headless physics server) --UDP JSON STPFramePacket, 20-50 Hz--> Space Teams PRO (kinematic actors + VISOR overlays)
+        ^   shared DEM (<scenario>_dem.npy, SHA-256) + scene manifest (<scenario>_manifest.json)   |
+        '-------------------- UDP JSON commands, latency_s, mode, terrain_ready ------------------'
+```
+
+* **One physics kernel:** STP actors are driven with `SetActorTransform` and Chaos simulate-physics disabled, so the rover, trailer, boom, hook, and payload poses (plus hitch / boom / cable articulation and the rope end points) can never diverge from the data the At-GRU + PINN forecaster is trained on.
+* **Shared terrain:** `--export-stp-manifest` writes the exact heightfield and static colliders MuJoCo uses; alternatively an STP-exported lunar DEM can be loaded into MuJoCo's `<hfield>` with `load_external_dem` (same bounds and elevation scale).
+* **Overlays travel with the frame:** ghost poses at `t + latency`, sway cone, drop-zone reticle and bed-fit status, and docking-gate status are included in every packet, so STP only renders them.
+* **Contracts:** coordinate / unit transforms and the UDP transport live in `visor_modules/bridges/stp_bridge.py` (stdlib + NumPy only, no `mujoco` / `glfw`); the exact JSON formats are the examples in `visor_modules/bridges/schemas/`. ROS 2 topics through `SpaceTeamsROS` remain available via `ros2_bridge.py`.
 
 Integration hooks and pseudo-code for the `VISORPredictor` interface, Baseline vs. VISOR evaluation toggle, CSV trial logging, and Scenario A/B assets are documented as technical TODOs directly inside `visor.py`.
 
@@ -170,7 +189,21 @@ python visor.py --scenario crane --auto-demo      # Scenario B: lander crane off
 python visor.py --scenario trailer --mode baseline --delay sim --latency 6 --operator-id op02
 ```
 
-Useful flags: `--record-rollout` (10 Hz SCHEMA 2.1-2.3 CSV in `data/rollouts/`), `--log-trial`, `--headless-smoke N` (no window, N x 20 ms frames, pass/fail checks), `--capture-screenshots DIR` (hidden-window PNG captures), `--capture-videos DIR` (1280x720 @ 20 FPS clips plus 3-panel storyboard PNGs; ffmpeg when available, pure-Python GIF fallback otherwise), `--video-only NAME`, `--paper-figures DIR`, `--paper-no-hud`, `--bridge none|ros2|stp` (default `none`; missing ROS 2 prints a fallback and continues standalone; `--bridge stp` dry-runs without an endpoint), `--bridge-endpoint HOST:PORT`. Generated data (`data/`, `*.csv`, `verification_artifacts/`) is git-ignored.
+Verify your environment before opening a PR (stdlib `unittest`, no extra dependencies):
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+Useful flags: `--record-rollout` (10 Hz SCHEMA 2.1-2.3 CSV in `data/rollouts/`), `--log-trial`, `--headless-smoke N` (no window, N x 20 ms frames, pass/fail checks), `--capture-screenshots DIR` (hidden-window PNG captures), `--capture-videos DIR` (1280x720 @ 20 FPS clips plus 3-panel storyboard PNGs; ffmpeg when available, pure-Python GIF fallback otherwise), `--video-only NAME`, `--paper-figures DIR`, `--paper-no-hud`, `--bridge none|ros2|stp` (default `none`; missing ROS 2 prints a fallback and continues standalone; `--bridge stp` dry-runs with no sockets unless `--headless-bridge`, `--bridge-endpoint` or an `--stp-*` option is given), `--bridge-endpoint HOST:PORT`, `--export-stp-manifest OUT_DIR`, `--headless-bridge`. Generated data (`data/`, `*.csv`, `verification_artifacts/`) is git-ignored.
+
+**Hybrid backend (MuJoCo physics server + Space Teams PRO visuals):**
+```bash
+python visor.py --scenario crane --export-stp-manifest stp_export     # <scenario>_dem.npy + <scenario>_manifest.json, then exit (--scenario all = all three)
+python visor.py --scenario crane --bridge stp --headless-bridge --auto-demo              # no window; UDP frames -> 127.0.0.1:15000, commands <- :15001
+python visor.py --scenario trailer --bridge stp --headless-bridge --steps 500 --stp-host 192.168.1.20 --stp-port 15000 --stp-cmd-port 15001 --stp-rate-hz 30 --stp-wait-terrain
+```
+`--export-stp-manifest OUT_DIR` builds the selected scenario (or all three) and writes the float32 DEM (meters) plus the JSON scene manifest. `--headless-bridge` (requires `--bridge stp`) steps physics in real time without GLFW, streaming `STPFramePacket`s and polling reverse commands; `--steps N` stops after N 20 ms frames (default: run until Ctrl-C). `--stp-host` (default `127.0.0.1`), `--stp-port` (`15000`), `--stp-cmd-port` (`15001`), and `--stp-rate-hz` (20-50, default 50) configure the link; `--stp-wait-terrain` (default off, so standalone runs never block) waits for STP's `terrain_ready` reply before stepping. Wire formats: `visor_modules/bridges/schemas/`.
 
 The simulation opens a custom GLFW window over the lunar south-pole arena with procedural terrain, a multi-rover fleet, interactive HUD controls, Picture-in-Picture pilot camera, and Earth-Moon latency ghost overlays.
 
@@ -246,8 +279,8 @@ git clone https://github.com/maneetchatterjee/MoonBot.git assets/moonbot
 
 1. **Phase 1A (Dec 15 - Dec 22) - Contract Freeze & Standalone Prototypes:** Freeze `SCHEMA.md` and `VISORPredictor.predict()`. Build standalone channel-independent PyTorch At-GRU (`forecasting/`), MuJoCo + Gymnasium sloped-incline PINN unit test, and TAMU HPRC (Grace/FASTER) A100 training/profiling harness.
 2. **Phase 1B (Dec 23 - Dec 31) - MuJoCo MVP Integration:** Wire At-GRU + PINN forecasts into `visor.py`, add Baseline vs. VISOR toggle with CSV metrics logging, and record the executable December MVP demo.
-3. **Phase 2A (Jan 1 - Jan 10) - Space Teams PRO & ROS 2 Migration:** Transition from MuJoCo to Space Teams PRO (Unreal/Chaos Physics) via `SpaceTeamsROS`. Stand up the configurable ROS 2 Latency Node (0 s, 2.6 s, 4.0 s, 6.0 s to 8.0 s RTT) and configure Scenarios A (Carrier Trailer) and B (Unreal `PhysicsConstraint` Crane-to-Carrier).
-4. **Phase 2B (Jan 11 - Jan 17) - STP Domain Adaptation & CUDA Optimization:** Fine-tune At-GRU + PINN weights on STP lunar south-pole rollouts with scripted contingencies (slip, sway, thermal ramps). Freeze tensor shapes and deploy custom CUDA kernels on TAMU A100s for real-time multi-agent inference scaling.
+3. **Phase 2A (Jan 1 - Jan 10) - Space Teams PRO & ROS 2 Migration:** Stand up Space Teams PRO via `SpaceTeamsROS` using the **Hybrid Backend Strategy**: MuJoCo runs headless as the unified physics server (exact shared DEM + JSON scene manifest) while STP renders Scenarios A (Carrier Trailer) and B (Crane-to-Carrier) with kinematic actors, camera rig, and 3D VISOR overlays fed by `visor_modules/bridges/stp_bridge.py`, instead of duplicating the hitch / cable physics in Unreal Chaos. Stand up the configurable ROS 2 Latency Node (0 s, 2.6 s, 4.0 s, 6.0 s to 8.0 s RTT).
+4. **Phase 2B (Jan 11 - Jan 17) - STP Domain Adaptation & CUDA Optimization:** Fine-tune At-GRU + PINN weights on STP lunar south-pole rollouts (MuJoCo physics driven over the shared lunar DEM and rendered in STP) with scripted contingencies (slip, sway, thermal ramps). Freeze tensor shapes and deploy custom CUDA kernels on TAMU A100s for real-time multi-agent inference scaling.
 5. **Phase 3 (Jan 18 - Jan 31) - Engineering Trials & Paper Draft:** Run Baseline (2D telemetry + delayed Pilot Cam) vs. VISOR trials across the latency sweep, logging completion time, idle wait %, boundary/limit breaches, and NASA-TLX, and complete the SpaceOps 2027 Overleaf manuscript.
 
 ---

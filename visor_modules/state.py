@@ -213,6 +213,11 @@ class SimSettings:
     bridge: str = "none"            # none | ros2 | stp
     bridge_endpoint: Optional[str] = None
     texture: bool = True            # procedural regolith albedo (skip for pure-physics runs)
+    # Space Teams PRO hybrid backend (--bridge stp); all None / defaults = standalone, no sockets
+    stp_cmd_port: Optional[int] = None   # bind STP -> MuJoCo reverse channel (None = no reverse channel)
+    stp_rate_hz: float = 50.0            # frame stream rate (clamped to 20-50 Hz)
+    stp_wait_terrain: bool = False       # block start-up until STP replies terrain_ready
+    dem_manifest: Optional[str] = None   # scene manifest JSON whose DEM replaces the procedural terrain
 
     def __post_init__(self) -> None:
         if self.scenario not in SCENARIOS:

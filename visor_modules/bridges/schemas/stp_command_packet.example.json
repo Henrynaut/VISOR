@@ -1,0 +1,9 @@
+{
+  "type": "command",
+  "schema_version": "1.0",
+  "cmd_vel": {"v": 0.4, "w": -0.1},
+  "crane_cmd": {"slew": 0.05, "luff": 0.0, "hoist": -0.1, "latch": null},
+  "mode": "VISOR",
+  "latency_s": 2.6,
+  "terrain_ready": true
+}

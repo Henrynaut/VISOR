@@ -8,11 +8,15 @@ so heightfield generation can be reused without opening a GL context.
 from __future__ import annotations
 
 import math
-from typing import Sequence, Tuple
+from pathlib import Path
+from typing import Sequence, Tuple, Union
 
 import numpy as np
 
+from visor_modules.bridges.stp_bridge import DemMetadata, SceneManifest, sha256_file
 from visor_modules.config import (
+    HFIELD_NCOL,
+    HFIELD_NROW,
     HFIELD_PEAK,
     PAD_CENTER,
     PAD_HALF,
@@ -297,3 +301,74 @@ class TerrainMap:
         # Nose-up = negative pitch in ZYX; left-side-up = positive roll.
         return -math.atan(along), math.atan(lateral)
 
+
+
+# ---------------------------------------------------------------------------
+# Shared DEM (MuJoCo <-> Space Teams PRO)
+# ---------------------------------------------------------------------------
+
+def export_dem_npy(elev01: np.ndarray, out_dir: Union[str, Path], scenario: str,
+                   datum_alt_m: float = 0.0) -> DemMetadata:
+    """
+    Write the active heightfield as ``<out_dir>/<scenario>_dem.npy`` (float32, **meters** above z = 0).
+
+    ``elev01`` is the normalized MuJoCo ``<hfield>`` array in [0, 1]; meters = ``elev01 * HFIELD_PEAK``
+    over the full ``2*TERRAIN_HALF_X x 2*TERRAIN_HALF_Y`` extent. Returns the manifest ``dem`` block
+    (with the file's SHA-256).
+    """
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    dem_m = (np.asarray(elev01, dtype=np.float64) * HFIELD_PEAK).astype(np.float32)
+    path = out_dir / f"{scenario}_dem.npy"
+    np.save(path, dem_m, allow_pickle=False)
+    return DemMetadata(
+        file=path.name, dtype="float32", rows=int(dem_m.shape[0]), cols=int(dem_m.shape[1]),
+        size_xy_m=[2.0 * TERRAIN_HALF_X, 2.0 * TERRAIN_HALF_Y], origin_xyz_m=[0.0, 0.0, 0.0],
+        datum_alt_m=float(datum_alt_m), sha256=sha256_file(path),
+    )
+
+
+def _resample_bilinear(a: np.ndarray, nrow: int, ncol: int) -> np.ndarray:
+    """Corner-aligned bilinear resize (same grid convention as ``TerrainMap``)."""
+    nr, nc = a.shape
+    if (nr, nc) == (nrow, ncol):
+        return a
+    fy = np.linspace(0.0, nr - 1, nrow)
+    fx = np.linspace(0.0, nc - 1, ncol)
+    i0 = np.clip(fy.astype(np.int64), 0, nr - 2)
+    j0 = np.clip(fx.astype(np.int64), 0, nc - 2)
+    ty = (fy - i0)[:, None]
+    tx = (fx - j0)[None, :]
+    return (a[i0][:, j0] * (1 - ty) * (1 - tx) + a[i0 + 1][:, j0] * ty * (1 - tx)
+            + a[i0][:, j0 + 1] * (1 - ty) * tx + a[i0 + 1][:, j0 + 1] * ty * tx)
+
+
+def load_external_dem(manifest_path: Union[str, Path], verify: bool = True,
+                      allow_clip: bool = False) -> np.ndarray:
+    """
+    Load an STP-exported (or VISOR-exported) heightfield for MuJoCo's ``<hfield>``.
+
+    Reads ``manifest_path`` (``SceneManifest`` JSON), verifies the DEM's SHA-256 / dtype / shape,
+    checks the extent equals the arena (``2*TERRAIN_HALF_X x 2*TERRAIN_HALF_Y``) with the DEM centered
+    on the world origin, and returns the normalized ``[0, 1]`` ``float32`` array at the model's
+    ``HFIELD_NROW x HFIELD_NCOL`` resolution (bilinear resample if the DEM differs), i.e. the exact
+    elevation scale ``HFIELD_PEAK`` of the compiled hfield. Heights outside ``[0, HFIELD_PEAK]`` raise
+    unless ``allow_clip``. Assign the result to ``model.hfield_data`` (or ``SimSettings.dem_manifest``).
+    """
+    manifest_path = Path(manifest_path)
+    man = SceneManifest.from_json_file(manifest_path)
+    dem = man.load_dem(manifest_path.parent, verify=verify).astype(np.float64)
+    want = [2.0 * TERRAIN_HALF_X, 2.0 * TERRAIN_HALF_Y]
+    if not np.allclose(man.dem.size_xy_m, want, atol=1e-6):
+        raise ValueError(f"DEM extent {man.dem.size_xy_m} m != MuJoCo hfield extent {want} m")
+    ox, oy, oz = man.dem.origin_xyz_m
+    if abs(ox) > 1e-6 or abs(oy) > 1e-6:
+        raise ValueError(f"DEM origin xy ({ox}, {oy}) must be (0, 0): the hfield geom sits at the world origin")
+    if not np.all(np.isfinite(dem)):
+        raise ValueError("DEM contains non-finite heights")
+    h = _resample_bilinear(dem + oz, HFIELD_NROW, HFIELD_NCOL)
+    lo, hi = float(h.min()), float(h.max())
+    if (lo < -1e-4 or hi > HFIELD_PEAK + 1e-4) and not allow_clip:
+        raise ValueError(f"DEM height range [{lo:.3f}, {hi:.3f}] m outside the hfield scale [0, {HFIELD_PEAK}] m "
+                         f"(pass allow_clip=True to clamp)")
+    return np.clip(h / HFIELD_PEAK, 0.0, 1.0).astype(np.float32)

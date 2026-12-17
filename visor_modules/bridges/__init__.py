@@ -2,7 +2,8 @@
 Optional VISOR integration bridges (``python visor.py --bridge none|ros2|stp``).
 
 Lives under ``visor_modules/bridges/`` so STP tools can import the adapters
-without loading MuJoCo.
+without loading MuJoCo. JSON wire-contract examples for Space Teams PRO are in
+``visor_modules/bridges/schemas/``.
 
 Importing this package needs only the Python standard library; ROS 2
 (``rclpy``) is imported lazily by ``Ros2Bridge`` and only when requested.
@@ -27,8 +28,11 @@ __all__ = [
 ]
 
 
-def create_bridge(kind: str = "none", endpoint: Optional[str] = None, seed: int = 0) -> SimBridge:
-    """Factory used by ``visor.py``. Raises on unavailable transports (caller falls back)."""
+def create_bridge(kind: str = "none", endpoint: Optional[str] = None, seed: int = 0, **opts) -> SimBridge:
+    """
+    Factory used by ``visor.py``. Raises on unavailable transports (caller falls back).
+    ``opts`` are transport options (``stp``: ``host`` / ``port`` / ``cmd_port``); other kinds ignore them.
+    """
     kind = (kind or "none").lower()
     if kind == "none":
         return NullBridge()
@@ -39,5 +43,5 @@ def create_bridge(kind: str = "none", endpoint: Optional[str] = None, seed: int 
         return Ros2Bridge()
     if kind == "stp":
         from .stp_bridge import StpBridge
-        return StpBridge(endpoint=endpoint)
+        return StpBridge(endpoint=endpoint, **opts)
     raise ValueError(f"unknown bridge {kind!r} (expected none | ros2 | stp)")

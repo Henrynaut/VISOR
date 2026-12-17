@@ -1,0 +1,69 @@
+{
+  "type": "frame",
+  "schema_version": "1.0",
+  "seq": 401,
+  "sim_time_s": 8.02,
+  "scenario": "crane",
+  "mode": "VISOR",
+  "latency_s": 2.6,
+  "frame": "UE_LH_CM_ZUP",
+  "entities": {
+    "carrier_0": {
+      "pos_cm": [188.5, 0.0, 128.0],
+      "quat_xyzw": [0.0, 0.0, -0.707179, 0.707035],
+      "vel_cm_s": [0.0, 0.0, 0.0]
+    },
+    "crane_0": {
+      "pos_cm": [-220.0, 0.0, 90.0],
+      "quat_xyzw": [0.0, 0.0, 0.0, 1.0],
+      "vel_cm_s": [0.0, 0.0, 0.0]
+    },
+    "payload_0": {
+      "pos_cm": [186.36, 99.94, 280.93],
+      "quat_xyzw": [0.01377, 0.001176, -0.000774, 0.999904],
+      "vel_cm_s": [23.08, -64.11, -0.98]
+    },
+    "hook_0": {
+      "pos_cm": [186.64, 95.92, 425.9],
+      "quat_xyzw": [0.013845, 0.000981, -0.000777, 0.999903],
+      "vel_cm_s": [12.02, -48.03, -0.52]
+    }
+  },
+  "articulations": {
+    "crane": {
+      "boom_yaw_deg": 12.666,
+      "boom_pitch_deg": 27.674,
+      "cable_length_m": 1.2592,
+      "hook_latched": true,
+      "hoist_tension_n": 71.31,
+      "cable_endpoints_cm": [
+        [181.98, 90.42, 551.79],
+        [186.64, 95.92, 425.9]
+      ]
+    }
+  },
+  "overlays": {
+    "uncertainty_m": 0.412,
+    "ghosts": {
+      "carrier_0": {
+        "pos_cm": [188.5, 0.0, 128.0],
+        "quat_xyzw": [0.0, 0.0, -0.707179, 0.707035]
+      },
+      "payload_0": {
+        "pos_cm": [210.82, -91.76, 293.15],
+        "quat_xyzw": [0.01377, 0.001176, -0.000774, 0.999904]
+      }
+    },
+    "sway_cone": {
+      "apex_cm": [181.98, 90.42, 551.79],
+      "half_angle_deg": 26.134,
+      "length_m": 2.629,
+      "sway_deg": 2.259
+    },
+    "drop_reticle": {
+      "pos_cm": [210.82, -91.76, 151.2],
+      "bed_fit_status": "RED",
+      "dist_to_bed_center_m": 0.944
+    }
+  }
+}

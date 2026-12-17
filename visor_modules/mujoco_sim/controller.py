@@ -6,6 +6,7 @@ controller, Scenario A/B rigs, scripted demos, and the VisorSim core loop.
 from __future__ import annotations
 
 import collections
+import json
 import math
 import time
 from dataclasses import dataclass
@@ -79,8 +80,14 @@ from visor_modules.mujoco_sim.scenarios import (
     build_trailer_world,
     build_wander_world,
     crane_tip_offset,
+    export_scene_manifest,
 )
-from visor_modules.mujoco_sim.terrain import TerrainMap, generate_heightfield, generate_regolith_texture
+from visor_modules.mujoco_sim.terrain import (
+    TerrainMap,
+    generate_heightfield,
+    generate_regolith_texture,
+    load_external_dem,
+)
 
 def cast_rangefinder_fan(
     model: mujoco.MjModel,
@@ -731,17 +738,18 @@ class _NullBridge:
         pass
 
 
-def make_bridge(kind: str = "none", endpoint: Optional[str] = None, seed: int = 0):
+def make_bridge(kind: str = "none", endpoint: Optional[str] = None, seed: int = 0, **opts):
     """
     ``--bridge none|ros2|stp``. Optional transports are imported lazily so the
     default run never touches rclpy / sockets; any failure degrades to ``none``.
+    ``opts`` are forwarded to the transport (``stp``: ``cmd_port``).
     """
     kind = (kind or "none").lower()
     if kind == "none":
         return _NullBridge()
     try:
         from visor_modules.bridges import create_bridge
-        return create_bridge(kind, endpoint=endpoint, seed=seed)
+        return create_bridge(kind, endpoint=endpoint, seed=seed, **opts)
     except Exception as exc:
         print(f"[VISOR] --bridge {kind} unavailable ({exc}); continuing standalone (--bridge none)")
         return _NullBridge()
@@ -763,6 +771,8 @@ class VisorSim:
             raise ValueError(f"unknown scenario {self.scenario!r}")
         self.world = world
         self.model = mujoco.MjModel.from_xml_string(world.xml)
+        if settings.dem_manifest:  # shared STP / exported DEM replaces the procedural heightfield
+            world.elevation = load_external_dem(settings.dem_manifest)
         if world.elevation is None:  # wander: original RNG order (rocks -> terrain)
             world.elevation = generate_heightfield(HFIELD_NROW, HFIELD_NCOL, rng)
         adr = self.model.hfield_adr[0]
@@ -804,8 +814,14 @@ class VisorSim:
         self.renderer_view = "fwd"
         self.overlay_ms = 0.0
         self.pendulum_ms = 0.0
-        self.bridge = make_bridge(settings.bridge, settings.bridge_endpoint, settings.seed)
+        stp_opts = {"cmd_port": settings.stp_cmd_port} if settings.bridge == "stp" else {}
+        self.bridge = make_bridge(settings.bridge, settings.bridge_endpoint, settings.seed, **stp_opts)
         self.bridge_cmd: Optional[OperatorInput] = None
+        # Hybrid backend: stream STPFramePackets when the active bridge can (--bridge stp only)
+        self.stp_stream = hasattr(self.bridge, "publish_frame")
+        self._stp_builder = None
+        self._stp_period = 1.0 / float(np.clip(settings.stp_rate_hz, 20.0, 50.0))
+        self._stp_next_t = 0.0
         default_mode = "AUTO" if self.scenario == "wander" else ("DEMO" if self.demo_active else "HOLD")
         for r in self.fleet.rovers:
             r.cmd.mode = default_mode
@@ -1062,8 +1078,30 @@ class VisorSim:
             except Exception as exc:  # pragma: no cover - never let a bridge kill the sim
                 print(f"[VISOR] bridge error ({exc}); falling back to --bridge none")
                 self.bridge = make_bridge("none")
+                self.stp_stream = False
+        if self.stp_stream and self.time + 1e-9 >= self._stp_next_t:
+            self.publish_stp_frame()
 
     # --- bridge / toggles ---------------------------------------------------
+
+    def publish_stp_frame(self) -> None:
+        """Send one ``STPFramePacket`` and advance the 20-50 Hz stream schedule."""
+        try:
+            if self._stp_builder is None:
+                from visor_modules.mujoco_sim.stp_sync import FramePacketBuilder
+                self._stp_builder = FramePacketBuilder(self, getattr(self.bridge, "datum_offset_cm", (0.0, 0.0, 0.0)))
+            self.bridge.publish_frame(self._stp_builder.build())
+        except Exception as exc:  # pragma: no cover - never let a bridge kill the sim
+            print(f"[VISOR] STP frame error ({exc}); falling back to --bridge none")
+            try:
+                self.bridge.close()
+            except Exception:
+                pass
+            self.bridge = make_bridge("none")
+            self.stp_stream = False
+            return
+        while self._stp_next_t <= self.time + 1e-9:
+            self._stp_next_t += self._stp_period
 
     def _poll_bridge(self) -> Optional[OperatorInput]:
         try:
@@ -1082,6 +1120,10 @@ class VisorSim:
                     self.crane.set_latch(bool(cmd["latch"]), self.time)
             elif kind == "stop":
                 self.bridge_cmd = None
+            elif kind == "mode":
+                self.visor_on = cmd.get("mode") == "VISOR"
+            elif kind == "set_latency":
+                self.fleet.set_latency(float(cmd.get("latency_s", self.fleet.latency_s)))
         return self.bridge_cmd
 
     def toggle_rays(self) -> None:
@@ -1285,3 +1327,74 @@ class VisorSim:
         if self.recorder is not None:
             rows.append(("Rollout CSV", f"REC {self.recorder.rows} rows @10Hz"))
         return rows
+
+
+# ---------------------------------------------------------------------------
+# Space Teams PRO hybrid backend runners (visor.py --export-stp-manifest / --headless-bridge)
+# ---------------------------------------------------------------------------
+
+def run_export_stp_manifest(settings: SimSettings, out_dir: Path, scenarios: Sequence[str]) -> int:
+    """Build each scenario (no window / texture) and write ``<scenario>_dem.npy`` + ``<scenario>_manifest.json``."""
+    import dataclasses
+
+    out_dir = Path(out_dir)
+    for name in scenarios:
+        sim = VisorSim(dataclasses.replace(settings, scenario=name, bridge="none", bridge_endpoint=None,
+                                           stp_cmd_port=None, texture=False))
+        dem_path, man_path = export_scene_manifest(sim, out_dir)
+        man = json.loads(man_path.read_text(encoding="utf-8"))
+        print(f"[STP] {name:8s} dem {man['dem']['rows']}x{man['dem']['cols']} sha256 {man['dem']['sha256'][:12]}...  "
+              f"{len(man['static_colliders'])} colliders, {len(man['kinematic_entities'])} entities")
+        print(f"[STP]          -> {dem_path}\n[STP]          -> {man_path}")
+        sim.close()
+    return 0
+
+
+def run_headless_bridge(settings: SimSettings, steps: int = 0, realtime: bool = True) -> int:
+    """
+    MuJoCo physics server: no window, step 20 ms control frames, stream ``STPFramePacket``s and poll
+    STP reverse commands through the ``--bridge stp`` bridge. ``steps == 0`` runs until Ctrl-C;
+    ``realtime`` paces the loop to wall-clock so STP replays at 1.0x.
+    """
+    sim = VisorSim(settings)
+    if not sim.stp_stream:
+        print("[STP] --headless-bridge needs a working --bridge stp (bridge unavailable); aborting")
+        sim.close()
+        return 1
+    br = sim.bridge
+    mode = "dry-run (no sockets)" if getattr(br, "dry_run", True) else \
+        f"UDP -> {br.endpoint[0]}:{br.endpoint[1]}, commands <- :{br.cmd_port}"
+    print(f"[STP] headless physics server | scenario={sim.scenario} | {mode} | {1.0 / sim._stp_period:.0f} Hz | "
+          f"steps={'unbounded (Ctrl-C)' if steps <= 0 else steps}")
+    rc = 0
+    try:
+        if settings.stp_wait_terrain:
+            from visor_modules.mujoco_sim.stp_sync import FramePacketBuilder
+            print("[STP] waiting for terrain_ready handshake ...")
+            hello = FramePacketBuilder(sim).hello(1.0 / sim._stp_period)
+            if br.wait_for_terrain_ready(hello=hello):
+                print("[STP] terrain_ready received")
+            else:
+                print("[STP] terrain_ready not received (timeout / no reverse channel); continuing")
+        sim.publish_stp_frame()  # t = 0 pose so STP can place actors before the first step
+        t_wall = time.perf_counter()
+        n = 0
+        while steps <= 0 or n < steps:
+            sim.step_frame(OperatorInput())
+            n += 1
+            if not (np.all(np.isfinite(sim.data.qpos)) and np.all(np.isfinite(sim.data.qvel))):
+                print(f"[STP] FAIL non-finite state at frame {n} (t={sim.time:.3f}s)")
+                rc = 1
+                break
+            if realtime:
+                lag = t_wall + n * FRAME_DT - time.perf_counter()
+                if lag > 0.0:
+                    time.sleep(lag)
+        wall = time.perf_counter() - t_wall
+        print(f"[STP] done: {n} frames, sim_t={sim.time:.2f}s, wall={wall:.2f}s, frames_sent={br.frames_sent}, "
+              f"commands_received={br.commands_received}, send_errors={br.send_errors}")
+    except KeyboardInterrupt:
+        print("\n[STP] interrupted")
+    finally:
+        sim.close()
+    return rc
