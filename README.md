@@ -1,24 +1,52 @@
 # VISOR: Visual Intelligence and Spatial Overlays for Robotic-control
 
-**VISOR** is an operational decision-support and supervisory control framework designed for planetary multi-robot surface missions (Lunar and Martian exploration). Developed in support of our accepted **SpaceOps 2027** oral presentation (*"VISOR: Predictive Telemetry Overlays and Spatial Affordances for Planetary Multi-Robot Supervisory Control"*), this repository houses the initial simulation testbed, predictive telemetry pipeline, and spatial affordance visualizations.
+**VISOR** is a predictive supervisory control and decision-support framework for planetary multi-robot surface construction missions. Developed in support of our **SpaceOps 2027** paper (*"VISOR: Predictive Telemetry Overlays and Spatial Affordances for Planetary Multi-Robot Supervisory Control"*), this repository houses the Phase 1 MuJoCo prototyping testbed, the standalone PyTorch At-GRU + PINN `forecasting/` package, and the interface contracts for migrating into **Space Teams PRO (STP)** via `SpaceTeamsROS`.
 
 ---
 
-## Overview
+## Target Evaluation Scenarios
 
-Remote teleoperation of robotic systems on the Lunar and Martian surface introduces commanding delays due to light-time latency and communication bandwidth limits. Conventional control setups force operators to divide attention between delayed video feeds and separate tabular telemetry displays.
+To address key multi-robot planetary construction gaps under realistic lunar south-pole lighting (1 to 5 deg sun elevation) and Earth-Moon round-trip delays (0 s local IVA, 2.6 s to 4.0 s nominal Earth-Moon, and 6.0 s to 8.0 s degraded relay), VISOR focuses on two primary benchmark scenarios:
 
-VISOR bridges human oversight with multi-agent robotic execution by translating telemetry and physical constraints into intuitive **spatial visual affordances**—self-explanatory 3D graphical cues projected directly into an exocentric operational view:
-* **Predictive Trajectory Overlays:** Forward-projected path ribbons (rendered as a green gradient corridor) showing expected rover motion and sweeping width ahead of delayed execution.
-* **Simulated Rangefinder & Hazard Sensing:** Real-time raycast obstacle detection visualizing clearance corridors around lunar boulders and uneven terrain.
-* **Dynamic Keep-Out Envelopes:** Spatial safety boundaries that expand or contract based on velocity and state-forecast uncertainty.
-* **Predictive Ghost Rovers:** Semi-transparent chassis avatars projected to `t + latency` along the trajectory ribbon, with uncertainty rings that grow as Earth–Moon delay increases.
-* **Semi-Autonomous Supervisory Control:** Seamless switching between autonomous multi-robot task execution and direct manual waypoint/WASD override via keyboard or on-screen HUD buttons.
-* **Front Pilot Camera (PiP):** First-person mast view of the selected rover inset beside the exocentric overview, carrying the same trajectory and rangefinder overlays.
+![VISOR Target Evaluation Scenarios](Images/earlyScenarioDraft.jpeg)
+
+* **Scenario A: Unpressurized Carrier Trailer Backing & Corridor Traverse**
+  * *Challenge:* Nonholonomic articulated trailer kinematics, jackknife risk under changing payloads, and deep south-pole shadows obscuring terrain hazards.
+  * *VISOR Affordances:* Ghosted future rover/trailer avatars, width-aware predictive swept-volume corridors, and dynamically scaling uncertainty keep-out zones.
+* **Scenario B: Heterogeneous Crane-to-Carrier Cargo Offloading**
+  * *Challenge:* Spherical pendulum payload sway under lunar gravity (`1.62 m/s^2`), hoist motor torque/thermal spikes, and multi-robot alignment under latency.
+  * *VISOR Affordances:* Ghosted suspended payload, dynamically scaling sway cone, projected color-coded drop-zone reticle on the carrier bed, and gated directional audio alerts.
 
 ---
 
-## Quick Start
+## Repository Structure
+
+```text
+VISOR/
+├── visor.py                  # Phase 1 MuJoCo + GLFW prototyping visualizer
+├── SCHEMA.md                 # Frozen telemetry channels & VISORPredictor API contract
+├── README.md                 # Project overview, controls, and roadmap
+├── Images/
+│   └── earlyScenarioDraft.jpeg
+├── References/               # SpaceOps 2027 literature corpus, references.bib, LITERATURE_REVIEW.md
+└── forecasting/              # Standalone PyTorch At-GRU + PINN package (MuJoCo-free core)
+    ├── schema.py             # Typed channel definitions synced with SCHEMA.md
+    ├── config.py             # Maxon EC-i 52 motor params & model hyperparameters
+    ├── motor_model.py        # Electrical current + 1st-order lumped thermal ODE
+    ├── dataset.py            # Normalization, rolling windows, idle-window filtering
+    ├── model.py              # Channel-independent GRU / At-GRU architectures
+    ├── physics.py            # PINN loss terms (hitch kinematics, pendulum sway, gravity)
+    ├── train.py              # PyTorch training & checkpointing (TAMU HPRC A100 ready)
+    ├── evaluate.py           # sMAPE, MAE, and inference latency benchmarks
+    ├── predictor.py          # VISORPredictor real-time inference wrapper
+    └── data_gen/             # Isolated simulator rollout recorders (MuJoCo / STP)
+```
+
+> **Branching Convention:** Do not push directly to `main`. Use feature branches (e.g., `moksh/at-gru`, `aj/pinn-physics`, `yotam/hprc-cuda`) and keep heavy datasets (`data/*.csv`) and model weights (`checkpoints/*.pt`) out of Git.
+
+---
+
+## Quick Start (Phase 1 MuJoCo Prototype)
 
 ### 1. Prerequisites
 * Python 3.10+
@@ -34,27 +62,18 @@ source .venv/bin/activate  # On Windows: .venv\Scripts\activate
 pip install mujoco numpy
 ```
 
-### 3. Run the MVP testbed
+### 3. Run the Prototype Testbed
 ```bash
 python visor.py
 ```
 
-The simulation opens a custom GLFW window over a **~100 m × 100 m** lunar south-pole arena (10× the original surface area) with procedural hills, impact craters, regolith berms, rock obstacles, a multi-rover fleet, interactive HUD controls, Picture-in-Picture pilot camera, and Earth–Moon latency ghost overlays.
-
----
-
-## Lunar South Pole Arena
-
-* **10× surface area:** Operating zone is approximately **100 m × 100 m** (heightfield half-size 50 m), with a **256 × 256** elevation grid so terrain triangles stay crisp at the larger scale.
-* **Procedural features:** Rolling hills and ridges, distinct impact craters (depressed bowls with raised ejecta rims), raised regolith berms around a designated construction/landing pad, and scattered high-friction boulder obstacles.
-* **South-pole lighting:** Pitch-black sky, low ambient fill, and a very low-elevation directional sun (~7° above the horizon) casting long, high-contrast shadows. Each rover carries subtle forward headlights so hazards remain visible in crater shadow.
-* **Lunar gravity:** `0 0 -1.62` m/s².
+The simulation opens a custom GLFW window over a **100 m x 100 m** lunar south-pole arena (256 x 256 procedural heightfield) with hills, impact craters, regolith berms, boulder obstacles, lunar gravity (`-1.62 m/s^2`), low-elevation south-pole sun lighting, interactive HUD controls, Picture-in-Picture pilot camera, and Earth-Moon latency ghost overlays.
 
 ---
 
 ## Controls
 
-### Rover selection & driving
+### Rover Selection & Driving
 | Input | Action |
 |-------|--------|
 | Click `[ Rover 1 ]` / `[ Rover 2 ]` / `[ Rover 3 ]` | Select rover for supervisory control |
@@ -63,78 +82,53 @@ The simulation opens a custom GLFW window over a **~100 m × 100 m** lunar south
 | `W` / `A` / `S` / `D` | Hold to drive (forward / turn left / reverse / turn right) |
 | `Space` or click `[ Auto Wander ]` | Brake and return selected rover to autonomous wander |
 
-The selected rover is highlighted with a glowing selection ring in the 3D scene and an active HUD button state.
-
-### Earth–Moon latency & ghost overlay
+### Earth-Moon Latency & Ghost Overlay
 | Input | Action |
 |-------|--------|
-| Drag **Earth–Moon Latency (s)** slider | Set one-way delay in **0.0–5.0 s** (default **2.6 s**) |
-| `[` / `]` | Step latency −/+ **0.25 s** |
+| Drag **Earth-Moon Latency (s)** slider | Set round-trip delay in **0.0 to 5.0 s** (default **2.6 s**) |
+| `[` / `]` | Step latency -/+ **0.25 s** |
 
-The predictive **ghost rover** (translucent green/cyan chassis, wheels, and arm silhouette) is placed at the kinematic forecast pose `t + latency`. Its keep-out ring expands as latency increases so operators see the growing uncertainty envelope along the green trajectory ribbon.
+The predictive **ghost rover** (translucent green/cyan silhouette) is placed at the forecast pose `t + latency`. Its keep-out ring expands with latency to visualize the growing spatial uncertainty envelope.
 
-### Camera
+### Camera & Pilot Cam (PiP)
 | Input | Action |
 |-------|--------|
-| Left-click + drag *(outside HUD widgets)* | Orbit azimuth / elevation |
-| Right-click + drag | Orbit azimuth / elevation |
-| Middle-click + drag | Pan across the 10× arena |
-| Shift + left-click + drag | Pan |
-| Scroll wheel | Zoom (overview ↔ close-up) |
+| Left-click + drag *(outside HUD widgets)* or Right-click + drag | Orbit azimuth / elevation |
+| Middle-click + drag or Shift + Left-click + drag | Pan across the arena |
+| Scroll wheel | Zoom (overview <-> close-up) |
 | `C` | Toggle smooth camera follow on the selected rover |
 | `R` | Reset exocentric overview camera |
 
-### Picture-in-Picture Pilot Cam
-A bottom-right inset viewport labeled **`PILOT CAM — ROVER X`** shows the first-person forward mast perspective of the currently selected rover. The same green-gradient trajectory ribbon and rangefinder hazard rays are rendered in this view so operators can supervise from both exocentric and egocentric perspectives.
+A bottom-right inset viewport (`PILOT CAM - ROVER X`) renders the forward mast view of the selected rover with the same trajectory ribbon and rangefinder hazard rays.
 
 ---
 
 ## Optional MoonBot Assets
 
-VISOR ships a procedural multi-rover MJCF scene so the testbed runs with **no external binary assets**.
-
-To optionally load open-source [MoonBot](https://github.com/maneetchatterjee/MoonBot) MJCF/XML models when available:
+VISOR ships a procedural multi-rover MJCF scene so the testbed runs with no external binary assets. To optionally load open-source [MoonBot](https://github.com/maneetchatterjee/MoonBot) MJCF/XML models:
 
 ```bash
 mkdir -p assets/moonbot
 git clone https://github.com/maneetchatterjee/MoonBot.git assets/moonbot
 ```
 
-If valid MJCF/XML files are discovered under `assets/moonbot/`, VISOR reports them and keeps the procedural fleet as the guaranteed runnable path (merge hook ready for later milestones).
-
----
-
-## Architecture (MVP)
-
-`visor.py` is a self-contained MuJoCo + GLFW testbed that provides:
-
-* Lunar south-pole gravity, lighting, and a 10× procedural heightfield (hills, craters, berms, rocks)
-* Multi-rover fleet with corrected six-wheel axle/cylinder orientation (hinge about `+Y`, disc in the `XZ` plane) plus articulated arm placeholders and headlights
-* Default autonomous wander with `mj_ray` rangefinder hazard avoidance
-* Clickable HUD rover buttons, Auto Wander toggle, and Earth–Moon latency slider
-* WASD supervisory override for the selected rover
-* Green-gradient predictive trajectory ribbons, rangefinder beams, keep-out envelopes, selection glow, and latency-driven ghost avatars
-* Dual-viewport rendering: exocentric overview + PiP front pilot camera
-
-Milestone hooks for ROS 2 latency bridging, At-GRU forecasting, PINN regularization, and full spatial-affordance / HITL validation remain as technical TODOs inside `visor.py`.
-
 ---
 
 ## Roadmap (SpaceOps 2027)
 
-1. **Milestone 1 — Current MVP:** MuJoCo multi-rover lunar terrain testbed, `mj_ray` rangefinders, kinematic rollout green-gradient trajectory overlays, WASD supervisory override, PiP pilot cam, and interactive latency ghost visualization.
-2. **Milestone 2 — ROS 2 & Latency Injection Bridge:** Wrap the sim state/command loop in ROS 2 nodes with configurable Earth–Moon light-time latency (1.5–3.0 s) and intermittent comm-drop buffers; sync schemas with Space Teams PRO (STP). The HUD latency slider already exposes the delay parameter the bridge will consume.
-3. **Milestone 3 — At-GRU Time-Series Telemetry Forecasting:** Replace simple kinematic rollout with a channel-independent Attention-Gated Recurrent Unit predicting multi-step joint kinematics, wheel motor currents, and thermal accumulation.
-4. **Milestone 4 — PINN Regularization:** Couple At-GRU forecasts with physics-informed loss constraints from rigid-body rocker-bogie kinematics, wheel–regolith contact/slip, and electro-thermal limits to bound predictions and scale uncertainty keep-out zones.
-5. **Milestone 5 — Full Spatial Affordance Suite & HITL:** Stress-gradient heatmaps on manipulator links, directional audio alerts, comparative benchmarking (2D tabular console vs. VISOR), and preliminary physical rover/arm lab trials.
+1. **Phase 1A (Dec 15 - Dec 22) - Contract Freeze & Standalone Prototypes:** Freeze `SCHEMA.md` and `VISORPredictor.predict()`. Build standalone channel-independent PyTorch At-GRU (`forecasting/`), MuJoCo + Gymnasium sloped-incline PINN unit test, and TAMU HPRC (Grace/FASTER) A100 training/profiling harness.
+2. **Phase 1B (Dec 23 - Dec 31) - MuJoCo MVP Integration:** Wire At-GRU + PINN forecasts into `visor.py`, add Baseline vs. VISOR toggle with CSV metrics logging, and record the executable December MVP demo.
+3. **Phase 2A (Jan 1 - Jan 10) - Space Teams PRO & ROS 2 Migration:** Transition from MuJoCo to Space Teams PRO (Unreal/Chaos Physics) via `SpaceTeamsROS`. Stand up the configurable ROS 2 Latency Node (0 s, 2.6 s, 4.0 s, 6.0 s to 8.0 s RTT) and configure Scenarios A (Carrier Trailer) and B (Unreal `PhysicsConstraint` Crane-to-Carrier).
+4. **Phase 2B (Jan 11 - Jan 17) - STP Domain Adaptation & CUDA Optimization:** Fine-tune At-GRU + PINN weights on STP lunar south-pole rollouts with scripted contingencies (slip, sway, thermal ramps). Freeze tensor shapes and deploy custom CUDA kernels on TAMU A100s for real-time multi-agent inference scaling.
+5. **Phase 3 (Jan 18 - Jan 31) - Engineering Trials & Paper Draft:** Run Baseline (2D telemetry + delayed Pilot Cam) vs. VISOR trials across the latency sweep, logging completion time, idle wait %, boundary/limit breaches, and NASA-TLX, and complete the SpaceOps 2027 Overleaf manuscript.
 
 ---
 
 ## Citation
 
-If you use VISOR in academic or operational work, please cite the SpaceOps 2027 presentation:
+If you use VISOR in academic or operational work, please cite:
 
-> *VISOR: Predictive Telemetry Overlays and Spatial Affordances for Planetary Multi-Robot Supervisory Control* (SpaceOps 2027, oral).
+> *VISOR: Predictive Telemetry Overlays and Spatial Affordances for Planetary Multi-Robot Supervisory Control* (SpaceOps 2027, Track 10).
 
 ---
 

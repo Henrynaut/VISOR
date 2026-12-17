@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """
-VISOR — Visual Intelligence and Spatial Overlays for Robotic-control
+VISOR - Visual Intelligence and Spatial Overlays for Robotic-control
 ====================================================================
-Self-contained MuJoCo MVP testbed for planetary multi-rover supervisory
+Phase 1 MuJoCo prototyping testbed for planetary multi-robot supervisory
 control with spatial affordance overlays (SpaceOps 2027).
+
+Note: This script serves as the Dec 2026 Phase 1 sandbox for UI/UX prototyping,
+synthetic rollout generation, and verifying the `forecasting/` Python API
+before migrating to Space Teams PRO (Unreal/Chaos Physics + SpaceTeamsROS).
 
 Run:
     python visor.py
@@ -17,7 +21,7 @@ Controls (also mirrored by on-screen HUD widgets):
     W A S D       Manual teleoperation (hold keys)
     Space         Brake + return selected rover to AUTO WANDER
                   (or click [ Auto Wander ])
-    [ / ]         Step Earth–Moon latency −/+ 0.25 s (or drag slider)
+    [ / ]         Step Earth-Moon round-trip latency -/+ 0.25 s (or drag slider)
     C             Toggle smooth camera follow on selected rover
     R             Reset exocentric overview camera
     LMB / RMB     Orbit azimuth & elevation (outside UI widgets)
@@ -49,78 +53,68 @@ except ImportError as exc:  # pragma: no cover
 
 
 # =============================================================================
-# SpaceOps 2027 — Architectural milestones & integration hooks (technical only)
+# SpaceOps 2027 - Architectural Milestones & Integration Hooks
 # =============================================================================
 #
-# Milestone 1 (Current MVP)
-# -------------------------
-# MuJoCo multi-rover lunar terrain testbed with procedural heightfield regolith,
-# rock/boulder obstacles, simplified six-wheel rocker-bogie–inspired chassis +
-# articulated arm placeholders, mj_ray rangefinder fans, kinematic forward
-# rollout green-gradient trajectory ribbons / corridors, dynamic keep-out
-# envelopes, HUD overlay, and WASD supervisory override over autonomous wander.
+# Phase 1 (Dec 2026 MVP - Current MuJoCo Sandbox)
+# -----------------------------------------------
+# Self-contained MuJoCo lunar south-pole testbed with procedural heightfield
+# regolith, rock/boulder obstacles, simplified six-wheel chassis + arm
+# placeholders, mj_ray rangefinder fans, kinematic forward rollout corridors,
+# dynamic keep-out envelopes, HUD overlay, and WASD supervisory override.
 #
-# TODO(M1): Expand rocker-bogie passive differential linkages beyond the current
-#           simplified skid-steer wheel actuation model.
-# TODO(M1): Add mesh-based boulder assets when packaging allows (geom type=mesh).
-# TODO(M1): Persist operator session metrics (override frequency, near-misses).
+# TODO(P1-UI): Add a Baseline vs. VISOR toggle (hides 3D overlays/ghosts and
+#              exposes raw 2D telemetry + delayed Pilot Cam) plus CSV trial
+#              logging (completion_time_s, idle_wait_pct, boundary_breaches,
+#              limit_breaches) per SCHEMA.md.
+# TODO(P1-SCENARIOS): Add lightweight MuJoCo prototyping fixtures for:
+#              - Scenario A: Hinged unpressurized carrier trailer (hitch_angle)
+#              - Scenario B: Overhead boom + <spatial> tendon crane hoist
+#                (sway_x, sway_y, hoist_tension) for synthetic data generation.
 #
-# Milestone 2 — ROS 2 & Latency Injection Bridge
-# ----------------------------------------------
-# Wrap the simulation state / command loop in ROS 2 nodes with configurable
-# Earth–Moon light-time latency (1.5 s – 3.0 s) and intermittent communication-
-# drop buffers. Synchronize command / telemetry schemas with Space Teams PRO
-# (STP) so delayed teleop and buffered autonomy share a common wire format.
+# Phase 1B / 2A - Standalone `forecasting/` Engine (At-GRU + PINN)
+# ----------------------------------------------------------------
+# Replace the planar kinematic rollout with the standalone `forecasting/`
+# Python package (`VISORPredictor`), keeping all ML training/inference code
+# decoupled from MuJoCo so it runs on TAMU HPRC A100 nodes and plugs directly
+# into Space Teams PRO (ROS 2) in January.
 #
-# TODO(M2): Introduce a LatencyBuffer[T] that queues CmdTwist / JointTarget
-#           messages and releases them after a configurable one-way delay.
-# TODO(M2): Publish /visor/telemetry and /visor/overlays as ROS 2 topics;
-#           subscribe /visor/cmd_vel per rover with STP schema alignment.
-# TODO(M2): Inject stochastic dropouts and reorder events; surface COMMS status
-#           on the HUD (EARTH↔MOON latency + buffer depth).
-# TODO(M2): Gate MANUAL WASD through the latency bridge so operators experience
-#           delayed execution while AUTO continues locally on the far side.
+# TODO(ML-ATGRU): Import `VISORPredictor` from `forecasting.predictor`.
+#                 Maintain a per-agent 10 Hz rolling TelemetryWindow (50 steps /
+#                 5.0 s lookback) matching SCHEMA.md (pose, vel, u_cmd,
+#                 track_err_v, IMU, terrain slope, wheel slip, torque, and
+#                 Maxon EC-i 52 electrical/thermal ODE states).
+# TODO(ML-PINN):  Couple channel-independent At-GRU forecasts with AJ's PINN
+#                 physics loss terms:
+#                 - Scenario A: Nonholonomic articulated rover-trailer hitch
+#                   kinematics (jackknife margin).
+#                 - Scenario B: Spherical pendulum payload sway dynamics under
+#                   lunar gravity (1.62 m/s^2) and boom-tip acceleration.
+# TODO(ML-HORIZON): Support configurable 1.0 s to 8.0 s forecast horizons to
+#                   match the full Earth-Moon RTT latency sweep (0s, 2.6s,
+#                   4.0s, 6.0s-8.0s).
+# TODO(ML-CUDA):  Keep inference behind `VISORPredictor.predict()` so Yotam can
+#                 swap in `torch.compile` or custom A100 CUDA kernels without
+#                 changing visualizer or ROS 2 integration code.
 #
-# Milestone 3 — At-GRU Time-Series Telemetry Forecasting
-# ------------------------------------------------------
-# Replace the simple kinematic / bicycle-model rollout with a channel-independent
-# Attention-Gated Recurrent Unit (At-GRU) that predicts multi-step joint
-# kinematics, wheel motor current draws, and thermal accumulation minutes ahead.
+# Phase 2B (Jan 2027) - Space Teams PRO (STP) & SpaceTeamsROS Migration
+# ---------------------------------------------------------------------
+# Transition from this MuJoCo prototype to Space Teams PRO (Unreal Engine /
+# Chaos Physics) for high-fidelity lunar south-pole DEMs, 1-5 deg low-sun
+# lighting, and native `SpaceTeamsROS` telemetry streaming.
 #
-# TODO(M3): Define a TelemetryWindow buffer (per-rover ring of proprioceptive /
-#           actuator / thermal channels) feeding the At-GRU encoder.
-# TODO(M3): Swap predict_trajectory_kinematic() for predict_trajectory_atgru()
-#           producing mean paths + per-step variance for corridor width.
-# TODO(M3): Export / import *.pt / *.onnx checkpoints; keep a pure-numpy fallback
-#           path so the MVP still runs without ML runtime dependencies.
-#
-# Milestone 4 — Physics-Informed Neural Network (PINN) Regularization
-# -------------------------------------------------------------------
-# Couple At-GRU forecasts with PINN loss constraints grounded in rigid-body
-# rocker-bogie kinematics, wheel–regolith slip / contact mechanics, and
-# electro-thermal actuator limits. Use residual magnitudes to bound predictions
-# and scale uncertainty-driven keep-out zones.
-#
-# TODO(M4): Add residual terms for non-holonomic chassis constraints, friction
-#           cone / slip ratio limits, and I²R thermal accumulation.
-# TODO(M4): Map PINN residual energy → keep-out radius inflation and ribbon
-#           translucency so operators see forecast trustworthiness spatially.
-# TODO(M4): Dual-horizon rendering: short-horizon high-trust ribbon + longer
-#           horizon uncertainty cone derived from PINN-bounded variance.
-#
-# Milestone 5 — Full Spatial Affordance Suite & Hardware-in-the-Loop Validation
-# -----------------------------------------------------------------------------
-# Extend overlays to manipulator stress-gradient heatmaps, directional audio
-# alerts for impending torque / collision breaches, comparative benchmarking
-# (2D tabular console vs. VISOR spatial view), and preliminary physical
-# rover / arm trials in the lab (HITL).
-#
-# TODO(M5): Colorize arm geoms by predicted joint torque / bending stress.
-# TODO(M5): Spatialized audio cues keyed to keep-out encroachment bearing.
-# TODO(M5): A/B benchmark harness logging reaction time and incident counts
-#           for tabular telemetry vs. VISOR overlays under injected latency.
-# TODO(M5): HITL bridge: mirror lab rover joint states into the MuJoCo twin and
-#           project the same affordance overlays onto the physical workspace.
+# TODO(STP-ROS):  Stand up a configurable ROS 2 Latency & Comm-Loss Node
+#                 between the operator console and STP rovers/crane (0s IVA,
+#                 2.6s/4.0s Earth nominal, 6.0s-8.0s degraded relay).
+# TODO(STP-CRANE): Implement Scenario B crane in STP using an Unreal
+#                  `UPhysicsConstraintComponent` (free angular swing + linear
+#                  motor hoist) paired with a visual `UCableComponent`.
+# TODO(STP-UI):   Port VISOR overlays into STP:
+#                 - Scenario A: Swept-volume trailer corridor + hitch limit ring
+#                 - Scenario B: Ghost payload, scaling sway cone, projected
+#                   drop-zone reticle on carrier bed, and gated directional
+#                   audio alerts (triggered only when limit_breach_prob > 0.85
+#                   to avoid multimodal cognitive overload).
 #
 # =============================================================================
 
@@ -135,14 +129,14 @@ MOONBOT_DIR = ROOT / "assets" / "moonbot"
 LUNAR_GRAVITY = (0.0, 0.0, -1.62)
 N_ROVERS_DEFAULT = 3
 
-# Previous arena was ~36 m × 36 m (half-size 18). 10× surface area ⇒ ×√10 ≈ 3.16
-# on each linear axis → ~114 m × 114 m (half-size ≈ 57 m). Round to a clean 50 m
-# half-size (100 m × 100 m) for the south-pole operating zone.
+# Previous arena was ~36 m x 36 m (half-size 18). 10x surface area => x sqrt(10)
+# on each linear axis -> ~114 m x 114 m (half-size ~57 m). Rounded to a clean
+# 50 m half-size (100 m x 100 m) for the south-pole operating zone.
 TERRAIN_HALF_X = 50.0
 TERRAIN_HALF_Y = 50.0
 HFIELD_NROW = 256
 HFIELD_NCOL = 256
-HFIELD_PEAK = 2.4  # vertical scale (meters) for elevation ∈ [0, 1]
+HFIELD_PEAK = 2.4  # vertical scale (meters) for elevation in [0, 1]
 
 # Construction / landing zone (regolith berms surround this pad)
 PAD_CENTER = np.array([8.0, -6.0], dtype=np.float64)
@@ -161,8 +155,9 @@ WAYPOINT_REACH = 1.8
 HAZARD_STOP = 1.0
 HAZARD_SLOW = 2.5
 
-# Earth–Moon light-time latency UI (seconds). Milestone 2 will drive a real
-# command ring-buffer from this same value.
+# Earth-Moon round-trip latency UI (seconds).
+# Note: Phase 1 slider defaults to 2.6s RTT (0.0-5.0s); Phase 2 STP trials
+# expand the latency sweep to 0.0s (IVA), 2.6s/4.0s (Earth), and 6.0-8.0s.
 LATENCY_DEFAULT = 2.6
 LATENCY_MIN = 0.0
 LATENCY_MAX = 5.0
@@ -208,6 +203,9 @@ class RoverState:
     yaw: float = 0.0
     pos: np.ndarray = field(default_factory=lambda: np.zeros(3))
     mat: np.ndarray = field(default_factory=lambda: np.eye(3))
+    # TODO(ML-ATGRU): Attach a 50-step (5.0 s @ 10 Hz) ring buffer matching
+    # SCHEMA.md columns (pose, vel, u_cmd, IMU, wheel_torque, motor_current,
+    # motor_temp, and optional hitch_angle / sway_angle) for VISORPredictor.
 
 
 @dataclass
@@ -245,11 +243,11 @@ def generate_heightfield(nrow: int, ncol: int, rng: np.random.Generator) -> np.n
     """
     Procedural lunar south-pole regolith elevation map normalized to [0, 1].
 
-    Layers (in normalized map coords x,y ∈ [-1, 1]):
-      1. Rolling hills / ridges — multi-frequency sinusoids.
-      2. Impact craters — Gaussian bowls with raised ejecta rims.
-      3. Regolith berms — linear protective mounds around the landing pad.
-      4. Fine-scale noise — micro-roughness for wheel contact variety.
+    Layers (in normalized map coords x,y in [-1, 1]):
+      1. Rolling hills / ridges - multi-frequency sinusoids.
+      2. Impact craters - Gaussian bowls with raised ejecta rims.
+      3. Regolith berms - linear protective mounds around the landing pad.
+      4. Fine-scale noise - micro-roughness for wheel contact variety.
 
     MuJoCo scales the [0, 1] elevation by ``hfield size[2]`` (HFIELD_PEAK).
     """
@@ -257,7 +255,7 @@ def generate_heightfield(nrow: int, ncol: int, rng: np.random.Generator) -> np.n
     x = np.linspace(-1.0, 1.0, ncol)
     xx, yy = np.meshgrid(x, y)
 
-    # --- Rolling hills & ridges (lower spatial frequency on the 10× map) ---
+    # --- Rolling hills & ridges (lower spatial frequency on the 10x map) ---
     h = 0.22 * np.sin(1.8 * xx) * np.cos(1.4 * yy)
     h += 0.14 * np.sin(3.4 * xx + 0.6) * np.sin(2.8 * yy - 0.3)
     h += 0.08 * np.sin(6.2 * xx) * np.cos(5.5 * yy)
@@ -365,7 +363,7 @@ def _rock_geoms_xml(rng: np.random.Generator, n_rocks: int = 40) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Rover MJCF — wheel axis convention (critical)
+# Rover MJCF - wheel axis convention (critical)
 # ---------------------------------------------------------------------------
 #
 # Chassis frame: +X forward, +Y left, +Z up.
@@ -373,9 +371,9 @@ def _rock_geoms_xml(rng: np.random.Generator, n_rocks: int = 40) -> str:
 # Wheel hinge must spin about the lateral axle: axis="0 1 0".
 #
 # MuJoCo's default cylinder has its LONG AXIS along +Z (flat circular faces in
-# the XY plane). For a rolling wheel we need the flat faces pointing along ±Y
-# (disc in the XZ plane), so we rotate the geom by +90° about X:
-#   euler="1.5707963 0 0"  ↔  quat="0.7071068 0.7071068 0 0"
+# the XY plane). For a rolling wheel we need the flat faces pointing along +-Y
+# (disc in the XZ plane), so we rotate the geom by +90 deg about X:
+#   euler="1.5707963 0 0"  <->  quat="0.7071068 0.7071068 0 0"
 #
 # Positive velocity-actuator ctrl then rolls the rover forward (+X) without
 # end-over-end tumbling.
@@ -396,7 +394,7 @@ def _rover_body_only(
     for y_off, side_name in ((-track, "L"), (track, "R")):
         for wi, wx in enumerate(wheel_xs):
             wname = f"{prefix}_w{side_name}{wi}"
-            # Joint axis = axle (Y). Geom euler pitches cylinder so disc ∥ XZ.
+            # Joint axis = axle (Y). Geom euler pitches cylinder so disc || XZ.
             wheels.append(
                 f"""
         <body name="{wname}" pos="{wx:.3f} {y_off:.3f} -0.22">
@@ -489,7 +487,7 @@ def build_scene_xml(n_rovers: int, rng: np.random.Generator) -> str:
 
     Lighting notes (lunar south pole):
       - Pitch-black skybox (no atmospheric scattering).
-      - Very low-elevation directional sun (~7° above horizon) for long shadows.
+      - Very low-elevation directional sun (~7 deg above horizon) for long shadows.
       - Low headlight ambient so crater floors stay dark without headlights.
     """
     colors = [
@@ -511,13 +509,13 @@ def build_scene_xml(n_rovers: int, rng: np.random.Generator) -> str:
 
     rocks = _rock_geoms_xml(rng)
 
-    # Sun direction: elevation ~7°, azimuth from NE. dir is the vector the light
+    # Sun direction: elevation ~7 deg, azimuth from NE. dir is the vector the light
     # points toward (from light position toward the scene).
     sun_elev_deg = 7.0
     sun_az_deg = 35.0
     el = math.radians(sun_elev_deg)
     az = math.radians(sun_az_deg)
-    # Direction from sun toward ground (low angle → mostly horizontal + slight down)
+    # Direction from sun toward ground (low angle -> mostly horizontal + slight down)
     sun_dir = (
         math.cos(el) * math.cos(az),
         math.cos(el) * math.sin(az),
@@ -633,13 +631,18 @@ def predict_trajectory_kinematic(
     dt: float = TRAJ_DT,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """
-    Milestone 1 bicycle-style planar rollout.
+    Phase 1 bicycle-style planar rollout (pure-NumPy fallback).
 
     Returns (centerline[N,3], half_widths[N]). Horizon should cover at least
-    the Earth–Moon latency so the ghost avatar can sample along the ribbon.
+    the Earth-Moon round-trip latency so the ghost avatar can sample along the
+    ribbon.
 
-    Milestone 3 hook: replace with At-GRU multi-step forecast.
-    Milestone 4 hook: inflate corridor via PINN residual uncertainty.
+    Integration hook (see SCHEMA.md):
+        # from forecasting.predictor import VISORPredictor
+        # out = predictor.predict(telemetry_window, horizon_s=horizon_s)
+        # centerline = out["pred_pose"][:, :3]
+        # widths = out["uncertainty_radius"]
+        # if out["limit_breach_prob"] > 0.85: trigger_directional_audio()
     """
     n = max(2, int(horizon_s / dt))
     center = np.zeros((n, 3), dtype=np.float64)
@@ -693,9 +696,9 @@ class FleetController:
     """
     Autonomous wander + hazard avoidance, with per-rover MANUAL WASD override.
 
-    ``latency_s`` is the interactive Earth–Moon delay shown on the HUD slider.
-    Milestone 2 will consume the same field to delay command application via a
-    ring buffer; the MVP uses it for ghost / keep-out visualization only.
+    ``latency_s`` is the interactive Earth-Moon round-trip delay shown on the
+    HUD slider. Phase 2 (SpaceTeamsROS) will inject this delay via a ROS 2
+    latency buffer; the Phase 1 prototype uses it for ghost / keep-out previews.
     """
 
     def __init__(self, n_rovers: int, rng: np.random.Generator):
@@ -922,7 +925,7 @@ def draw_trajectory_ribbon(
     widths: np.ndarray,
     selected: bool,
 ) -> None:
-    """Tesla-FSD-style green → cyan translucent predictive corridor."""
+    """Green -> cyan translucent predictive corridor (Scenario A swept-volume base)."""
     if len(centerline) < 2:
         return
     n = len(centerline)
@@ -999,7 +1002,8 @@ def draw_ghost_rover(
     Semi-transparent green/cyan chassis silhouette at the latency-predicted pose.
 
     Keep-out around the ghost inflates with latency so operators see the growing
-    spatial uncertainty envelope (stand-in for Milestone 4 PINN variance).
+    spatial uncertainty envelope (placeholder for `uncertainty_radius` returned
+    by `VISORPredictor.predict()`).
     """
     c, s = math.cos(yaw), math.sin(yaw)
     mat = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
@@ -1035,6 +1039,7 @@ def populate_overlay_geoms(
 ) -> None:
     """Append all VISOR spatial affordance geoms onto an already-updated scene."""
     # NOTE: caller must mjv_updateScene first; we only append user geoms.
+    # TODO(P1-UI): Skip overlay rendering when Baseline Mode is active for A/B trials.
     for rover in fleet.rovers:
         selected = rover.index == fleet.selected
         v = 0.5 * (rover.cmd.left + rover.cmd.right)
@@ -1248,8 +1253,8 @@ class VisorApp:
     Rendering pipeline each frame:
       1. Step physics + fleet / sensing update.
       2. Update free camera (overview) and pilot camera (selected rover mast).
-      3. ``mjv_updateScene`` for the overview → append overlay geoms → ``mjr_render``.
-      4. Rebuild scene for the pilot camera → same overlays → PiP ``mjr_render``.
+      3. ``mjv_updateScene`` for the overview -> append overlay geoms -> ``mjr_render``.
+      4. Rebuild scene for the pilot camera -> same overlays -> PiP ``mjr_render``.
       5. Draw HUD rectangles / overlays and handle mouse hit-testing.
     """
 
@@ -1317,7 +1322,7 @@ class VisorApp:
         self.mj_cam.lookat[:] = self.cam.lookat
         self.mj_cam.distance = self.cam.distance
         self.mj_cam.azimuth = self.cam.azimuth
-        # Soft clamp elevation away from ±90° to avoid gimbal lock near nadir
+        # Soft clamp elevation away from +-90 deg to avoid gimbal lock near nadir
         self.mj_cam.elevation = float(np.clip(self.cam.elevation, -89.0, 89.0))
 
     def _update_follow(self) -> None:
@@ -1459,7 +1464,7 @@ class VisorApp:
                 np.clip(self.cam.elevation - 0.25 * dy, -89.0, 89.0)
             )
         elif pan:
-            # Pan in the lookat plane; scale with distance for the 10× map
+            # Pan in the lookat plane; scale with distance for the 10x map
             scale = self.cam.distance * 0.0018
             az = math.radians(self.cam.azimuth)
             right = np.array([math.cos(az), math.sin(az), 0.0])
@@ -1468,7 +1473,7 @@ class VisorApp:
             self.cam.lookat += forward * dy * scale
 
     def _on_scroll(self, window, xoff, yoff) -> None:
-        # Smooth zoom across overview ↔ close-up scales on the large arena
+        # Smooth zoom across overview <-> close-up scales on the large arena
         factor = 1.0 - 0.08 * yoff
         self.cam.distance = float(np.clip(self.cam.distance * factor, 3.0, 160.0))
 
@@ -1748,7 +1753,7 @@ def main() -> int:
 
     print("=" * 68)
     print(" VISOR - Visual Intelligence and Spatial Overlays for Robotic-control")
-    print(" Lunar South Pole MVP  |  SpaceOps 2027 Milestone 1")
+    print(" Lunar South Pole Phase 1 Prototype  |  SpaceOps 2027")
     print("=" * 68)
 
     model, load_note = load_model(n_rovers, rng)
