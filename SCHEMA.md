@@ -86,3 +86,23 @@ class VISORPredictor:
                 "inference_ms": float,             # wall-clock inference latency for benchmarking
             }
         """
+---
+
+## 4. Trial Summary Log (`data/trials/trials.csv`)
+
+`visor.py` appends exactly one row per supervisory-control trial (`[ Start Trial ]` / `[ Stop & Log ]`, hotkey `L`, or `Shift+L` in the crane scenario). Header (exact, in order):
+
+`trial_id,operator_id,scenario,mode,rtt_ms,completion_time_s,idle_wait_pct,boundary_breaches,limit_breaches,nasa_tlx`
+
+| Column | Unit | Description |
+| :--- | :--- | :--- |
+| `trial_id` | `str` | `<YYYYmmdd-HHMMSS>-<scenario>-<mode>-<delay>` (delay = `preview` or `sim`) |
+| `operator_id` | `str` | `--operator-id` CLI value (default `op01`) |
+| `scenario` | `str` | `wander`, `trailer` (Scenario A), or `crane` (Scenario B) |
+| `mode` | `str` | `VISOR` (3D affordances on) or `BASELINE` (raw scene + 2D telemetry) |
+| `rtt_ms` | `ms` | Injected round-trip latency at trial start |
+| `completion_time_s` | `s` | Simulation time from start to stop |
+| `idle_wait_pct` | `%` | Percent (0-100) of trial time with selected-rover speed `< 0.05 m/s` and the crane idle |
+| `boundary_breaches` | `count` | Rising-edge events: rock / berm keep-out encroachment, trailer jackknife (`|hitch_angle| > 45 deg`), payload impact outside the carrier bed |
+| `limit_breaches` | `count` | Rising-edge events: Maxon EC-i 52 current `> 9.42 A` (debounced 0.2 s), winding temp `> 85 C`, hoist tension `> 120 N` |
+| `nasa_tlx` | `0-100` | Left blank by `visor.py`; filled post-trial from the NASA-TLX questionnaire |

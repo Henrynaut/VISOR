@@ -103,8 +103,13 @@ pip install mujoco numpy
 
 ### 3. Run the Prototype Testbed
 ```bash
-python visor.py
+python visor.py                                   # 3-rover wander patrol
+python visor.py --scenario trailer --auto-demo    # Scenario A: reverse S-curve trailer backing
+python visor.py --scenario crane --auto-demo      # Scenario B: lander crane offload
+python visor.py --scenario trailer --mode baseline --delay sim --latency 6 --operator-id op02
 ```
+
+Useful flags: `--record-rollout` (10 Hz SCHEMA 2.1-2.3 CSV in `data/rollouts/`), `--log-trial`, `--headless-smoke N` (no window, N x 20 ms frames, pass/fail checks), `--capture-screenshots DIR` (hidden-window PNG captures). Generated data (`data/`, `*.csv`, `verification_artifacts/`) is git-ignored.
 
 The simulation opens a custom GLFW window over the lunar south-pole arena with procedural terrain, a multi-rover fleet, interactive HUD controls, Picture-in-Picture pilot camera, and Earth-Moon latency ghost overlays.
 
@@ -133,8 +138,20 @@ The simulation opens a custom GLFW window over the lunar south-pole arena with p
 ### Earth-Moon Latency & Ghost Overlay
 | Input | Action |
 |-------|--------|
-| Drag **Earth-Moon Latency (s)** slider | Set round-trip delay in **0.0 to 5.0 s** (default **2.6 s**) |
+| Drag **Earth-Moon Latency (s)** slider | Set round-trip delay in **0.0 to 8.0 s** (default **2.6 s**; ticks at 2.6 / 4.0 / 6.0 s) |
 | `[` / `]` | Step latency -/+ **0.25 s** |
+| `B` or `[ VISOR: ON ]` / `[ BASELINE ]` | Toggle VISOR affordances vs. baseline (raw scene + 2D telemetry, both viewports) |
+| `T` or `[ Delay: PREVIEW ]` / `[ Delay: SIM ]` | PREVIEW = ghosts only; SIM = operator commands pass through a real timestamped RTT delay buffer |
+| `L` (`Shift+L` in crane) or `[ Start Trial ]` / `[ Stop & Log ]` | Record a trial row to `data/trials/trials.csv` (SCHEMA Section 4) |
+| `G` or `[ Rec CSV ]` | Toggle 10 Hz rollout recording to `data/rollouts/` |
+| `F1` / `F2` / `F3` or scenario buttons | Switch Wander / Scenario A Trailer / Scenario B Crane (clean rebuild) |
+
+### Scenario B Crane
+| Input | Action |
+|-------|--------|
+| `J` / `L` | Slew boom left / right |
+| `U` / `O` | Luff boom up / down |
+| `I` / `K` | Hoist cable in / out |
 
 The predictive **ghost rover** (translucent green/cyan silhouette) is placed at the forecast pose `t + latency`. Its keep-out ring expands with latency to visualize the growing spatial uncertainty envelope.
 
@@ -147,7 +164,7 @@ The predictive **ghost rover** (translucent green/cyan silhouette) is placed at 
 | `C` | Toggle smooth camera follow on the selected rover |
 | `R` | Reset exocentric overview camera |
 
-A bottom-right inset viewport (`PILOT CAM - ROVER X`) renders the forward mast view of the selected rover with the same trajectory ribbon and rangefinder hazard rays.
+A bottom-right inset viewport (`PILOT CAM - ROVER X`) renders the forward mast view of the selected rover with the same trajectory ribbon and rangefinder hazard rays. In Scenario A, `V` toggles between the forward mast cam and a rear hitch cam; in Scenario B the inset is an elevated boom-tip cam framing payload, sway and carrier bed.
 
 ---
 
