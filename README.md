@@ -34,6 +34,50 @@ To address key multi-robot planetary construction gaps under realistic lunar sou
 
 ---
 
+## Scenario Concept
+
+Phase 1 MuJoCo captures from the live VISOR testbed. The stills and annotated clips below show the spatial affordances operators see during Scenario A docking, Scenario B crane offload, Baseline versus VISOR evaluation, and the multi-rover south-pole patrol.
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="Images/trailer_docking_visor.gif" alt="Scenario A habitat trailer docking with VISOR overlays" width="100%" />
+      <p><em>Scenario A reverse S-curve docking with the swept corridor, hitch gauge, rear hitch camera, and green tolerance lock as the habitat module seats in the cradle.</em></p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="Images/trailer_visor_overview.png" alt="Scenario A trailer overview with swept corridor and hitch gauge" width="100%" />
+      <p><em>Overview still of the habitat trailer mid-maneuver, showing the predictive swept corridor, ghosted future pose, and color-coded hitch-angle gauge.</em></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="Images/crane_offload_visor.gif" alt="Scenario B lunar crane offload with VISOR overlays" width="100%" />
+      <p><em>Scenario B lunar crane offload with the RK4 sway cone, ghosted suspended payload, drop-zone reticle, and hook release after carrier-bed touchdown.</em></p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="Images/crane_touchdown_visor.png" alt="Scenario B payload seated on the carrier bed" width="100%" />
+      <p><em>Touchdown still with the payload seated on the carrier bed and the boom-tip Pilot Cam framing final bed fit.</em></p>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="Images/crane_baseline_vs_visor.gif" alt="Baseline versus VISOR crane evaluation split" width="100%" />
+</p>
+<p><em>Side-by-side evaluation of the same crane maneuver: Baseline shows the raw scene with 2D telemetry only, while VISOR adds the predictive sway cone, ghost payload, and drop-zone reticle.</em></p>
+
+<p align="center">
+  <img src="Images/crane_offload_storyboard.png" alt="Three-panel crane offload storyboard from lift to touchdown" width="100%" />
+</p>
+<p><em>Three-panel crane offload storyboard from lift through peak sway to touchdown, tracking the VISOR cone, ghost payload, and reticle across the maneuver.</em></p>
+
+<p align="center">
+  <img src="Images/wander_fleet_visor.gif" alt="Three-rover lunar south-pole patrol with VISOR overlays" width="100%" />
+</p>
+<p><em>Three-rover lunar south-pole patrol under VISOR, with latency ghost silhouettes, expanding keep-out envelopes, and rangefinder lidar rays across cratered terrain.</em></p>
+
+---
+
 ## Architecture
 
 VISOR is structured around a decoupled simulation-to-inference architecture governed by a single telemetry and API contract (`SCHEMA.md`). This allows the exact same forecasting weights to be prototyped locally in MuJoCo, trained and optimized on Texas A&M HPRC A100 GPUs, and deployed into Space Teams PRO via ROS 2 without refactoring model code.
