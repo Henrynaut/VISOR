@@ -4,6 +4,21 @@
 
 ---
 
+## Overview
+
+Remote teleoperation of robotic fleets on the Lunar and Martian surface introduces unavoidable round-trip communication delays (2.6 s to 8.0 s) and bandwidth limits, compounded at the lunar south pole by extreme low-angle lighting and deep shadows. Conventional control setups force operators to divide attention between delayed video feeds and separate 2D tabular telemetry displays, driving slow "move-and-wait" commanding cycles and elevated mental workload.
+
+VISOR bridges human oversight with heterogeneous multi-agent robotic execution by coupling a physics-bounded forecasting engine (channel-independent At-GRU + PINN) with intuitive **spatial visual affordances** projected directly into an exocentric 3D operational view:
+
+* **Predictive Trajectory & Swept-Volume Overlays:** Forward-projected path ribbons (rendered as a green-to-cyan gradient corridor) showing expected rover and articulated trailer motion ahead of delayed execution.
+* **Simulated Rangefinder & Hazard Sensing:** Real-time raycast obstacle detection visualizing clearance corridors around lunar boulders, craters, and regolith berms.
+* **Dynamic Keep-Out Envelopes & Sway Cones:** Spatial safety boundaries that expand or contract based on velocity, round-trip latency, and state-forecast uncertainty (`uncertainty_radius`), including pendulum sway envelopes and projected drop-zone reticles for crane offloading.
+* **Predictive Ghost Avatars:** Semi-transparent chassis, trailer, and suspended payload silhouettes projected to `t + latency` along the forecast horizon so operators see future states before delayed telemetry returns.
+* **Gated Stress & Directional Audio Cues:** Color-coded electro-thermal and hoist tension shading paired with targeted directional audio alerts that trigger only when predicted thresholds approach safety limits (`limit_breach_prob > 0.85`), avoiding multimodal cognitive overload.
+* **Semi-Autonomous Supervisory Control & Pilot Cam (PiP):** Seamless switching between autonomous task execution and direct manual override, paired with a bottom-right first-person mast view (`PILOT CAM`) carrying the same trajectory and rangefinder overlays.
+
+---
+
 ## Target Evaluation Scenarios
 
 To address key multi-robot planetary construction gaps under realistic lunar south-pole lighting (1 to 5 deg sun elevation) and Earth-Moon round-trip delays (0 s local IVA, 2.6 s to 4.0 s nominal Earth-Moon, and 6.0 s to 8.0 s degraded relay), VISOR focuses on two primary benchmark scenarios:
@@ -19,30 +34,54 @@ To address key multi-robot planetary construction gaps under realistic lunar sou
 
 ---
 
-## Repository Structure
+## Architecture
+
+VISOR is structured around a decoupled simulation-to-inference architecture governed by a single telemetry and API contract (`SCHEMA.md`). This allows the exact same forecasting weights to be prototyped locally in MuJoCo, trained and optimized on Texas A&M HPRC A100 GPUs, and deployed into Space Teams PRO via ROS 2 without refactoring model code.
 
 ```text
 VISOR/
-├── visor.py                  # Phase 1 MuJoCo + GLFW prototyping visualizer
-├── SCHEMA.md                 # Frozen telemetry channels & VISORPredictor API contract
-├── README.md                 # Project overview, controls, and roadmap
+├── visor.py                      # Phase 1 MuJoCo + GLFW prototyping sandbox
+├── SCHEMA.md                     # Frozen telemetry schema (10 Hz, 5 s lookback, 1-8 s horizon)
+├── README.md                     # Project overview, controls, and roadmap
 ├── Images/
-│   └── earlyScenarioDraft.jpeg
-├── References/               # SpaceOps 2027 literature corpus, references.bib, LITERATURE_REVIEW.md
-└── forecasting/              # Standalone PyTorch At-GRU + PINN package (MuJoCo-free core)
-    ├── schema.py             # Typed channel definitions synced with SCHEMA.md
-    ├── config.py             # Maxon EC-i 52 motor params & model hyperparameters
-    ├── motor_model.py        # Electrical current + 1st-order lumped thermal ODE
-    ├── dataset.py            # Normalization, rolling windows, idle-window filtering
-    ├── model.py              # Channel-independent GRU / At-GRU architectures
-    ├── physics.py            # PINN loss terms (hitch kinematics, pendulum sway, gravity)
-    ├── train.py              # PyTorch training & checkpointing (TAMU HPRC A100 ready)
-    ├── evaluate.py           # sMAPE, MAE, and inference latency benchmarks
-    ├── predictor.py          # VISORPredictor real-time inference wrapper
-    └── data_gen/             # Isolated simulator rollout recorders (MuJoCo / STP)
+│   └── earlyScenarioDraft.jpeg   # Scenario A & B concept diagram
+├── References/                   # SpaceOps 2027 literature corpus, references.bib, LITERATURE_REVIEW.md
+└── forecasting/                  # Standalone ML package (zero MuJoCo imports in core modules)
+    ├── schema.py                 # Channel indices, units, and typed I/O structs synced with SCHEMA.md
+    ├── config.py                 # Maxon EC-i 52 motor parameters & hyperparameters
+    ├── motor_model.py            # Wheel torque -> current & 1st-order lumped thermal ODE
+    ├── dataset.py                # Normalization, rolling windows, and idle-window filtering
+    ├── model.py                  # Channel-independent GRU / At-GRU architectures
+    ├── physics.py                # Differentiable PINN loss terms (gravity, hitch, pendulum sway)
+    ├── train.py                  # Headless PyTorch training loop (TAMU HPRC A100 ready)
+    ├── evaluate.py               # sMAPE, MAE, and PyTorch vs. CUDA inference latency benchmarks
+    ├── predictor.py              # VISORPredictor real-time inference interface
+    └── data_gen/
+        └── mujoco_rollout.py     # Isolated synthetic data generator (STP recorder added in Jan)
 ```
 
 > **Branching Convention:** Do not push directly to `main`. Use feature branches (e.g., `moksh/at-gru`, `aj/pinn-physics`, `yotam/hprc-cuda`) and keep heavy datasets (`data/*.csv`) and model weights (`checkpoints/*.pt`) out of Git.
+
+### 1. Phase 1 Prototyping Testbed (`visor.py`)
+`visor.py` is a self-contained MuJoCo + GLFW testbed used for December MVP validation, synthetic rollout generation, and spatial affordance prototyping. It provides:
+
+* Lunar south-pole gravity (`-1.62 m/s^2`), low-elevation directional lighting, and a 10x procedural heightfield (`100 m x 100 m`, hills, craters, regolith berms, and boulder obstacles)
+* Multi-rover fleet with corrected six-wheel axle/cylinder orientation (hinge about `+Y`, disc in the `XZ` plane) plus articulated arm placeholders and forward headlights
+* Default autonomous wander with `mj_ray` rangefinder hazard avoidance and peer separation
+* Clickable HUD rover buttons, Auto Wander toggle, and interactive Earth-Moon latency slider
+* WASD supervisory override for the selected rover
+* Green-gradient predictive trajectory ribbons, rangefinder beams, dynamic keep-out envelopes, selection glow, and latency-driven ghost avatars
+* Dual-viewport rendering: exocentric overview + Picture-in-Picture (PiP) front pilot camera
+
+### 2. Decoupled Forecasting Engine (`forecasting/`)
+* **Channel-Independent At-GRU + PINN:** Forecasts multi-second rover poses, articulated trailer hitch angles (Scenario A), crane payload sway angles (Scenario B), and Maxon EC-i 52 electro-thermal states while enforcing lunar gravity, nonholonomic hitch, and spherical pendulum constraints.
+* **Unified Inference API (`VISORPredictor`):** Exposes `predict(telemetry_window, horizon_s)` returning predicted trajectories, auxiliary states, per-step `uncertainty_radius` (scaling 3D keep-out rings and sway cones), `limit_breach_prob` (gating directional audio alerts above `0.85`), and wall-clock `inference_ms`.
+* **PyTorch-to-CUDA Pipeline:** Experimentation and MVP integration run in pure PyTorch with a NumPy kinematic fallback in `visor.py`. Once tensor shapes freeze in early January, bottleneck operations transition to custom CUDA kernels benchmarked on TAMU HPRC A100 GPUs.
+
+### 3. Phase 2 Operational Twin (Space Teams PRO + `SpaceTeamsROS`)
+In January, the MuJoCo state loop swaps cleanly for **Space Teams PRO (Unreal Engine Chaos Physics)** over `SpaceTeamsROS`, adding high-fidelity lunar south pole DEMs, 1 to 5 degree sun elevation lighting, Unreal `UPhysicsConstraintComponent` + `UCableComponent` crane dynamics, and a configurable ROS 2 Latency & Comm-Loss Node across the full round-trip sweep (`0 s`, `2.6 s`, `4.0 s`, and `6.0 to 8.0 s` RTT).
+
+Integration hooks and pseudo-code for the `VISORPredictor` interface, Baseline vs. VISOR evaluation toggle, CSV trial logging, and Scenario A/B assets are documented as technical TODOs directly inside `visor.py`.
 
 ---
 
@@ -67,7 +106,16 @@ pip install mujoco numpy
 python visor.py
 ```
 
-The simulation opens a custom GLFW window over a **100 m x 100 m** lunar south-pole arena (256 x 256 procedural heightfield) with hills, impact craters, regolith berms, boulder obstacles, lunar gravity (`-1.62 m/s^2`), low-elevation south-pole sun lighting, interactive HUD controls, Picture-in-Picture pilot camera, and Earth-Moon latency ghost overlays.
+The simulation opens a custom GLFW window over the lunar south-pole arena with procedural terrain, a multi-rover fleet, interactive HUD controls, Picture-in-Picture pilot camera, and Earth-Moon latency ghost overlays.
+
+---
+
+## Lunar South Pole Arena
+
+* **10x surface area (Phase 1 MuJoCo):** Operating zone is approximately **100 m x 100 m** (heightfield half-size 50 m), with a **256 x 256** elevation grid so terrain triangles stay crisp at the larger scale.
+* **Procedural features:** Rolling hills and ridges, distinct impact craters (depressed bowls with raised ejecta rims), raised regolith berms around a designated construction/landing pad (supporting Scenario A pad-backing runs), and scattered high-friction boulder obstacles.
+* **South-pole lighting:** Pitch-black sky, low ambient fill, and a low-elevation directional sun (~7 deg above the horizon in the Phase 1 MuJoCo sandbox; transitioning to 1 to 5 deg south-pole solar elevation over authentic lunar DEMs in Phase 2 Space Teams PRO). Each rover carries forward headlights so hazards remain visible in crater shadow.
+* **Lunar gravity:** `0 0 -1.62` m/s^2.
 
 ---
 
