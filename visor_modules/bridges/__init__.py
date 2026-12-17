@@ -1,6 +1,9 @@
 """
 Optional VISOR integration bridges (``python visor.py --bridge none|ros2|stp``).
 
+Lives under ``visor_modules/bridges/`` so STP tools can import the adapters
+without loading MuJoCo.
+
 Importing this package needs only the Python standard library; ROS 2
 (``rclpy``) is imported lazily by ``Ros2Bridge`` and only when requested.
 """

@@ -5,7 +5,7 @@ Transport: newline-free JSON datagrams over UDP (``--bridge stp
 --bridge-endpoint HOST:PORT``). Without an endpoint the bridge runs in
 *dry-run* mode: messages are converted and kept in a ring buffer (no sockets),
 so the default run never opens a network connection. A ROS 2 transport is
-available through ``bridges.ros2_bridge`` (SpaceTeamsROS) instead.
+available through ``visor_modules.bridges.ros2_bridge`` (SpaceTeamsROS) instead.
 
 Coordinate / unit transforms
 ----------------------------

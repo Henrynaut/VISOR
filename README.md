@@ -40,12 +40,29 @@ VISOR is structured around a decoupled simulation-to-inference architecture gove
 
 ```text
 VISOR/
-├── visor.py                      # Phase 1 MuJoCo + GLFW prototyping sandbox
+├── visor.py                      # Slim CLI entrypoint (all existing flags; MuJoCo + GLFW live under visor_modules/mujoco_sim)
 ├── SCHEMA.md                     # Frozen telemetry schema (10 Hz, 5 s lookback, 1-8 s horizon)
 ├── README.md                     # Project overview, controls, and roadmap
 ├── Images/
 │   └── earlyScenarioDraft.jpeg   # Scenario A & B concept diagram
 ├── References/                   # SpaceOps 2027 literature corpus, references.bib, LITERATURE_REVIEW.md
+├── visor_modules/                # Import-isolated VISOR core (no mujoco / glfw in config..bridges)
+│   ├── config.py                 # Constants, lunar g=-1.62, Maxon EC-i 52 specs, enums
+│   ├── state.py                  # Rover / Trailer / Crane state, CommsStatus, OverlayBundle
+│   ├── dynamics.py               # MaxonECi52Model, trailer kinematics, spherical pendulum RK4, Forecaster
+│   ├── comms.py                  # CommandDelayBuffer and LatencyCommChannel (0-8 s RTT / jitter / drops)
+│   ├── affordances.py            # AffordancePlanner (simulator-agnostic 3D overlay specs)
+│   ├── logging_io.py             # RolloutLogger (43-col 10 Hz CSV) and TrialLogger (10-col trials.csv)
+│   ├── bridges/                  # Space Teams PRO / SpaceTeamsROS adapters (rclpy imported lazily)
+│   │   ├── base.py               # Abstract SimBridge interface
+│   │   ├── ros2_bridge.py        # ROS 2 topic adapter
+│   │   └── stp_bridge.py         # Unreal Chaos coordinate and constraint adapter
+│   └── mujoco_sim/               # Isolated MuJoCo + GLFW layer (not imported by STP tools)
+│       ├── terrain.py            # Procedural regolith albedo, heightfield, lighting helpers
+│       ├── scenarios.py          # Wander, Scenario A trailer docking, Scenario B crane offload
+│       ├── controller.py         # mj_ray / IMU / tendon sensing, grounding pre-settle, demos
+│       ├── renderer.py           # OverlayRenderer, HiDPI HudRenderer, VisorApp
+│       └── capture.py            # PNG capture, --paper-figures, --capture-videos + storyboards
 └── forecasting/                  # Standalone ML package (zero MuJoCo imports in core modules)
     ├── schema.py                 # Channel indices, units, and typed I/O structs synced with SCHEMA.md
     ├── config.py                 # Maxon EC-i 52 motor parameters & hyperparameters
@@ -62,8 +79,8 @@ VISOR/
 
 > **Branching Convention:** Do not push directly to `main`. Use feature branches (e.g., `moksh/at-gru`, `aj/pinn-physics`, `yotam/hprc-cuda`) and keep heavy datasets (`data/*.csv`) and model weights (`checkpoints/*.pt`) out of Git.
 
-### 1. Phase 1 Prototyping Testbed (`visor.py`)
-`visor.py` is a self-contained MuJoCo + GLFW testbed used for December MVP validation, synthetic rollout generation, and spatial affordance prototyping. It provides:
+### 1. Phase 1 Prototyping Testbed (`visor.py` + `visor_modules/`)
+`visor.py` is the CLI entrypoint for the December MVP MuJoCo sandbox. Physics, overlays, HUD, and capture live in `visor_modules/`. Core modules (`config`, `state`, `dynamics`, `comms`, `affordances`, `logging_io`, `bridges`) import neither MuJoCo nor GLFW, so Space Teams PRO / `SpaceTeamsROS` tools can reuse them in January. The MuJoCo + GLFW implementation is isolated in `visor_modules/mujoco_sim/`. The testbed provides:
 
 * Lunar south-pole gravity (`-1.62 m/s^2`), low-elevation directional lighting, and a 10x procedural heightfield (`100 m x 100 m`, hills, craters, regolith berms, and boulder obstacles)
 * Multi-rover fleet with corrected six-wheel axle/cylinder orientation (hinge about `+Y`, disc in the `XZ` plane) plus articulated arm placeholders and forward headlights
@@ -109,7 +126,7 @@ python visor.py --scenario crane --auto-demo      # Scenario B: lander crane off
 python visor.py --scenario trailer --mode baseline --delay sim --latency 6 --operator-id op02
 ```
 
-Useful flags: `--record-rollout` (10 Hz SCHEMA 2.1-2.3 CSV in `data/rollouts/`), `--log-trial`, `--headless-smoke N` (no window, N x 20 ms frames, pass/fail checks), `--capture-screenshots DIR` (hidden-window PNG captures). Generated data (`data/`, `*.csv`, `verification_artifacts/`) is git-ignored.
+Useful flags: `--record-rollout` (10 Hz SCHEMA 2.1-2.3 CSV in `data/rollouts/`), `--log-trial`, `--headless-smoke N` (no window, N x 20 ms frames, pass/fail checks), `--capture-screenshots DIR` (hidden-window PNG captures), `--capture-videos DIR` (1280x720 @ 20 FPS clips plus 3-panel storyboard PNGs; ffmpeg when available, pure-Python GIF fallback otherwise), `--video-only NAME`, `--paper-figures DIR`, `--paper-no-hud`, `--bridge none|ros2|stp` (default `none`; missing ROS 2 prints a fallback and continues standalone; `--bridge stp` dry-runs without an endpoint), `--bridge-endpoint HOST:PORT`. Generated data (`data/`, `*.csv`, `verification_artifacts/`) is git-ignored.
 
 The simulation opens a custom GLFW window over the lunar south-pole arena with procedural terrain, a multi-rover fleet, interactive HUD controls, Picture-in-Picture pilot camera, and Earth-Moon latency ghost overlays.
 
@@ -145,6 +162,8 @@ The simulation opens a custom GLFW window over the lunar south-pole arena with p
 | `L` (`Shift+L` in crane) or `[ Start Trial ]` / `[ Stop & Log ]` | Record a trial row to `data/trials/trials.csv` (SCHEMA Section 4) |
 | `G` or `[ Rec CSV ]` | Toggle 10 Hz rollout recording to `data/rollouts/` |
 | `F1` / `F2` / `F3` or scenario buttons | Switch Wander / Scenario A Trailer / Scenario B Crane (clean rebuild) |
+| `X` or `[ Rays: ON ]` / `[ Rays: OFF ]` | Toggle rangefinder ray overlays |
+| `E` or `[ Hook: LATCHED ]` | Scenario B hook latch / release (re-latch needs the hook on the module lugs) |
 
 ### Scenario B Crane
 | Input | Action |
