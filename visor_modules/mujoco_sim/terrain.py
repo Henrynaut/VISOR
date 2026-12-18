@@ -260,6 +260,114 @@ def generate_worksite_heightfield(
     return np.clip(h / HFIELD_PEAK, 0.0, 1.0).astype(np.float32)
 
 
+def generate_colony_heightfield(
+    nrow: int,
+    ncol: int,
+    rng: np.random.Generator,
+    base: float,
+    flat_rects: Sequence[Tuple[float, float, float, float, float]],
+    berms: Sequence[Tuple[float, float, float, float]],
+    craters: Sequence[Tuple[float, float, float, float, float, float]],
+    berm_height: float = 0.50,
+    berm_sigma: float = 0.80,
+) -> np.ndarray:
+    """
+    Scenario C established-colony terrain (world meters -> normalized [0, 1]).
+
+    Rolling south-pole regolith with random far-field craters, leveled (graded) colony
+    plains at ``base`` (``flat_rects``: cx, cy, hx, hy, blend), explicit craters applied
+    *after* grading (``craters``: cx, cy, rim_radius, bowl_depth, rim_height, rim_sigma; the
+    elevated overwatch rim / ISRU crater), and static Gaussian berms (landing-pad horseshoe,
+    reactor shield) with the same height / sigma the STP manifest exports.
+    """
+    xs = np.linspace(-TERRAIN_HALF_X, TERRAIN_HALF_X, ncol)
+    ys = np.linspace(-TERRAIN_HALF_Y, TERRAIN_HALF_Y, nrow)
+    X, Y = np.meshgrid(xs, ys)
+    h = base + 0.26 * np.sin(X / 9.5 + 0.9) * np.cos(Y / 12.0 - 0.3)
+    h += 0.14 * np.sin(X / 4.6 + 0.2) * np.sin(Y / 5.3 + 1.1)
+    h += 0.05 * np.sin((X - Y) / 2.4)
+
+    placed = attempts = 0
+    while placed < 18 and attempts < 400:
+        attempts += 1
+        cx = rng.uniform(-TERRAIN_HALF_X + 5, TERRAIN_HALF_X - 5)
+        cy = rng.uniform(-TERRAIN_HALF_Y + 5, TERRAIN_HALF_Y - 5)
+        r = rng.uniform(2.0, 7.0)
+        if any(abs(cx - rx) < hx + r + 5.0 and abs(cy - ry) < hy + r + 5.0 for (rx, ry, hx, hy, _b) in flat_rects):
+            continue
+        d = np.hypot(X - cx, Y - cy)
+        depth = rng.uniform(0.35, 0.75)
+        h += depth * (-np.exp(-((d / r) ** 2)) + 0.4 * np.exp(-(((d - 0.9 * r) / (0.25 * r)) ** 2)))
+        placed += 1
+    h += 0.03 * _normalized(gaussian_blur(rng.standard_normal((nrow, ncol)), 1.5))
+
+    for (cx, cy, hx, hy, blend) in flat_rects:
+        dx = np.maximum(np.abs(X - cx) - hx, 0.0)
+        dy = np.maximum(np.abs(Y - cy) - hy, 0.0)
+        w = np.clip(1.0 - np.hypot(dx, dy) / blend, 0.0, 1.0)
+        w = w * w * (3.0 - 2.0 * w)
+        h = h * (1.0 - w) + base * w
+
+    for (cx, cy, R, depth, rim_h, rim_s) in craters:
+        d = np.hypot(X - cx, Y - cy)
+        h += -depth * np.exp(-((d / (0.72 * R)) ** 2)) + rim_h * np.exp(-(((d - R) / rim_s) ** 2))
+
+    for (x0, y0, x1, y1) in berms:
+        d = _segment_distance(X, Y, x0, y0, x1, y1)
+        h += berm_height * np.exp(-((d / berm_sigma) ** 2))
+
+    h = gaussian_blur(h, 0.9)
+    return np.clip(h / HFIELD_PEAK, 0.0, 1.0).astype(np.float32)
+
+
+def habitat_berm_window(
+    nrow: int,
+    ncol: int,
+    center: Tuple[float, float],
+    r_crest: float,
+    sigma: float,
+    arc_deg: Tuple[float, float],
+    lanes_deg: Sequence[float],
+) -> Tuple[slice, slice, np.ndarray, np.ndarray]:
+    """
+    Grid window + per-lane basis for the Scenario C protective berm around Habitat B.
+
+    Returns ``(rows, cols, radial[h, w], lane_w[k, h, w])``: ``radial`` is the unit crest profile
+    ``exp(-((d - r_crest) / sigma)^2)`` and ``lane_w`` an angular partition of unity over the arc so
+    ``height = H * radial * clip(sum_k fill_k * lane_w[k], 0, 1)`` rises lane by lane as rocks arrive.
+    """
+    cx, cy = center
+    reach = r_crest + 3.0 * sigma
+    j0 = int(max(0, math.floor((cx - reach + TERRAIN_HALF_X) / (2 * TERRAIN_HALF_X) * (ncol - 1))))
+    j1 = int(min(ncol, math.ceil((cx + reach + TERRAIN_HALF_X) / (2 * TERRAIN_HALF_X) * (ncol - 1)) + 1))
+    i0 = int(max(0, math.floor((cy - reach + TERRAIN_HALF_Y) / (2 * TERRAIN_HALF_Y) * (nrow - 1))))
+    i1 = int(min(nrow, math.ceil((cy + reach + TERRAIN_HALF_Y) / (2 * TERRAIN_HALF_Y) * (nrow - 1)) + 1))
+    xs = -TERRAIN_HALF_X + np.arange(j0, j1) * (2 * TERRAIN_HALF_X) / (ncol - 1)
+    ys = -TERRAIN_HALF_Y + np.arange(i0, i1) * (2 * TERRAIN_HALF_Y) / (nrow - 1)
+    X, Y = np.meshgrid(xs, ys)
+    d = np.hypot(X - cx, Y - cy)
+    radial = np.exp(-(((d - r_crest) / sigma) ** 2))
+    th = np.degrees(np.arctan2(Y - cy, X - cx))
+    lanes = list(lanes_deg)
+    lane_w = np.zeros((len(lanes),) + X.shape)
+    lo, hi = arc_deg
+    taper = 7.0
+    for k, a in enumerate(lanes):
+        left = lanes[k - 1] if k > 0 else None
+        right = lanes[k + 1] if k + 1 < len(lanes) else None
+        w = np.zeros_like(th)
+        if left is None:   # plateau to the arc start, then taper
+            w = np.where(th <= a, np.clip((th - (lo - taper)) / taper, 0.0, 1.0), w)
+        else:
+            w = np.where(th <= a, np.clip((th - left) / (a - left), 0.0, 1.0), w)
+        if right is None:
+            w = np.where(th > a, np.clip(((hi + taper) - th) / taper, 0.0, 1.0), w)
+        else:
+            w = np.where(th > a, np.clip((right - th) / (right - a), 0.0, 1.0), w)
+        lane_w[k] = w
+    return slice(i0, i1), slice(j0, j1), radial, lane_w
+
+
 class TerrainMap:
     """Bilinear sampler of the MuJoCo heightfield (world meters)."""
 

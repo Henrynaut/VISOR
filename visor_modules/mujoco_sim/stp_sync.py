@@ -18,6 +18,7 @@ import numpy as np
 
 from visor_modules.bridges.stp_bridge import (
     STPFramePacket,
+    colony_articulation,
     crane_articulation,
     make_entity,
     make_ghost,
@@ -67,6 +68,13 @@ class FramePacketBuilder:
             c = sim.crane
             out["crane"] = crane_articulation(c.boom_yaw, c.boom_pitch, c.cable, c.latched, c.tension,
                                               c.tip, c.top, self.datum)
+        if sim.colony is not None:
+            cs = sim.colony
+            d = sim.data
+            arm_q = [float(d.qpos[qa]) for qa in cs.arm_q]
+            out["colony"] = colony_articulation(
+                arm_q, cs.cable_length(), cs.mated,
+                d.mocap_pos[cs.mc_head], d.mocap_pos[cs.mc_plug], self.datum)
         return out
 
     def _overlays(self) -> Dict[str, Any]:
@@ -122,6 +130,26 @@ class FramePacketBuilder:
                 "pos_cm": [round(float(v), 2) for v in visor_pos_to_ue_cm(cf["reticle"], dat)],
                 "bed_fit_status": status_name(cf["status"]),
                 "dist_to_bed_center_m": round(float(cf["dist_bed"]), 3),
+            }
+
+        col = ov.get("colony")
+        if col is not None and sim.colony is not None:
+            bd = col.get("boulder")
+            if bd is not None and "boulder_0" in self.bodies and bd.get("ghost"):
+                g = bd["ghost"][min(int(bd.get("k_lat", 0)), len(bd["ghost"]) - 1)]
+                gz = float(bd["pos"][2])
+                ghosts["boulder_0"] = make_ghost((g[0], g[1], gz), quat_wxyz_from_yaw(float(bd["yaw"])), dat)
+            truss = col.get("truss")
+            if truss is not None and "truss_0" in self.bodies:
+                out["formation_drift"] = {
+                    "drift_m": round(float(truss.get("drift", 0.0)), 3),
+                    "status": status_name(truss.get("status", 0)),
+                    "tol_m": round(float(truss.get("tol", 0.35)), 3),
+                }
+            out["mission"] = {
+                "phase": int(col.get("phase", sim.colony.phase)),
+                "habitat_b_online": bool(sim.colony.mated),
+                "pad_clear_m": round(float(col.get("pad", {}).get("clear", 0.0)), 3),
             }
         return out
 

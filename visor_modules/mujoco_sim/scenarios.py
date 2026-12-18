@@ -46,7 +46,8 @@ from visor_modules.config import (
 from visor_modules.bridges.stp_bridge import STP_SCHEMA_VERSION, SceneManifest, VISOR_FRAME
 from visor_modules.state import CameraState, ScenarioWorld
 from visor_modules.mujoco_sim.terrain import (
-    export_dem_npy, generate_heightfield, generate_worksite_heightfield,
+    TerrainMap, export_dem_npy, generate_colony_heightfield, generate_heightfield,
+    generate_worksite_heightfield,
 )
 
 ROVER_COLORS = [(0.20, 0.55, 0.85), (0.85, 0.35, 0.25), (0.30, 0.75, 0.45)]
@@ -356,7 +357,7 @@ def discover_moonbot_xmls(directory: Path) -> List[Path]:
 
 
 
-def _scene_header(model_name: str) -> str:
+def _scene_header(model_name: str, extra_assets: str = "") -> str:
     """Shared <option>/<visual>/<asset> block (lunar gravity + south-pole look)."""
     return f"""
 <mujoco model="{model_name}">
@@ -400,7 +401,7 @@ def _scene_header(model_name: str) -> str:
     <material name="solar" rgba="0.08 0.12 0.30 1" specular="0.55" shininess="0.8" reflectance="0.05"/>
     <material name="lamp" rgba="1 0.8 0.3 1" emission="1.0" specular="0"/>
     <material name="bay_paint" rgba="0.95 0.78 0.12 1" emission="0.35" specular="0"/>
-    <material name="pad_mat" rgba="0.46 0.45 0.42 1" reflectance="0.0" specular="0.02"/>
+    <material name="pad_mat" rgba="0.46 0.45 0.42 1" reflectance="0.0" specular="0.02"/>{extra_assets}
   </asset>
 """
 
@@ -881,6 +882,19 @@ STP_ENTITY_MAP: Dict[str, Dict[str, Tuple[str, str]]] = {
         "payload_0": ("payload", "Hab_Module_1"),
         "hook_0": ("hook", "Crane_Hook_1"),
     },
+    "colony": {
+        "scout_1": ("r0_chassis", "Colony_Scout_1"),
+        "push_1": ("r1_chassis", "Colony_Push_1"),
+        "push_2": ("r2_chassis", "Colony_Push_2"),
+        "push_3": ("r3_chassis", "Colony_Push_3"),
+        "push_4": ("r4_chassis", "Colony_Push_4"),
+        "tug_1": ("r5_chassis", "Colony_Tug_1"),
+        "svc_1": ("r6_chassis", "Colony_Svc_1"),
+        "boulder_0": ("boulder", "Colony_Monolith_1"),
+        "truss_0": ("truss", "Colony_Truss_1"),
+        "cable_head": ("cable_head", "Colony_Cable_Head"),
+        "cable_plug": ("cable_plug", "Colony_Cable_Plug"),
+    },
 }
 
 # Rover index -> entity id (affordance ghosts are keyed by rover index)
@@ -888,6 +902,7 @@ STP_ROVER_ENTITY: Dict[str, Dict[int, str]] = {
     "wander": {0: "rover_0", 1: "rover_1", 2: "rover_2"},
     "trailer": {0: "rover_0"},
     "crane": {0: "carrier_0"},
+    "colony": {0: "scout_1", 1: "push_1", 2: "push_2", 3: "push_3", 4: "push_4", 5: "tug_1", 6: "svc_1"},
 }
 
 _BERM_HEIGHT_M = 0.50   # generate_worksite_heightfield defaults (berms are baked into the DEM)

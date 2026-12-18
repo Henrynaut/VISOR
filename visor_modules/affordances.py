@@ -28,6 +28,7 @@ from visor_modules.config import (
     HOOK_MASS,
     PAYLOAD_MASS,
     PAYLOAD_R,
+    TC_RIDE_H,
     TRAJ_DT,
     TRAJ_HORIZON_S,
     WHEEL_R,
@@ -63,7 +64,10 @@ class AffordancePlanner:
             v = np.array([o.v if o.drive_active else 0.0 for o in sched])
             w = np.array([o.w if o.drive_active else 0.0 for o in sched])
             return v, w
-        v, w = wheels_to_vw(rover.cmd.left, rover.cmd.right)
+        if rover.vw_cmd is not None:            # body-frame velocity-driven rovers (Scenario C)
+            v, w = rover.vw_cmd
+        else:
+            v, w = wheels_to_vw(rover.cmd.left, rover.cmd.right)
         if abs(v) < 0.05 and rover.speed > 0.05:
             v = rover.v_body
         return np.full(n, v), np.full(n, w)
@@ -92,7 +96,10 @@ class AffordancePlanner:
                 gpos, gyaw = rover.pos.copy(), rover.yaw
             else:
                 gpos, gyaw = center[idx_lat].copy(), float(yaws[idx_lat])
-            gpos[2] = self.sim.terrain.height(gpos[0], gpos[1]) - WHEEL_Z + WHEEL_R
+            if rover.vw_cmd is not None:
+                gpos[2] = self.sim.terrain.height(gpos[0], gpos[1]) + TC_RIDE_H
+            else:
+                gpos[2] = self.sim.terrain.height(gpos[0], gpos[1]) - WHEEL_Z + WHEEL_R
             ov["rovers"][rover.index] = {
                 "center": center, "yaws": yaws, "widths": widths, "ghost": (gpos, gyaw),
                 "v": float(v_seq[0]), "w": float(w_seq[0]),
@@ -102,6 +109,9 @@ class AffordancePlanner:
                 ov["trailer"] = tp
                 ov["dock"] = predict_docking_alignment(tp, float(v_seq[0]), self.sim.world.berms, idx_lat)
         ov["unc_margin"] = unc
+        colony = getattr(self.sim, "colony", None)
+        if colony is not None:
+            ov["colony"] = colony.overlay(lat, horizon)
         if self.sim.crane is not None:
             t0 = time.perf_counter()
             ov["crane"] = self.sim._crane_forecast(lat, horizon)
@@ -193,6 +203,7 @@ class AffordancePlanner:
             trailer=ov.get("trailer"),
             dock=ov.get("dock"),
             crane=ov.get("crane"),
+            colony=ov.get("colony"),
             n=int(ov.get("n", 0)),
             idx_lat=int(ov.get("idx_lat", 0)),
             unc_margin=float(ov.get("unc_margin", 0.1)),

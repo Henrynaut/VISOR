@@ -167,6 +167,19 @@ def run_headless_smoke(settings: SimSettings, steps: int, record: bool, log_tria
                       and abs(c.touchdown_local[0]) <= CHOCK_SAFE[0] and abs(c.touchdown_local[1]) <= CHOCK_SAFE[1])
             print(f"[SMOKE] lift->sway->touchdown->release: {'OK' if seq_ok else 'FAIL'}")
             ok = ok and seq_ok
+    if sim.colony is not None:
+        cs = sim.colony
+        print(f"[SMOKE] colony phase        : {cs.phase}/{6}  step='{cs.phase_step}'")
+        print(f"[SMOKE] pad clearance m     : {cs.boulder_clear_dist():+.3f}")
+        print(f"[SMOKE] berm fill           : {float(np.mean(cs.fill)):.3f}")
+        print(f"[SMOKE] Habitat B online    : {cs.mated}")
+        print(f"[SMOKE] min SOC / Tmax      : {float(np.min(cs.soc)):.3f} / {max(m.temp for m in cs.motors):.1f} C")
+        q0 = max(stats["qvel_max"][: max(1, min(50, len(stats["qvel_max"])))], default=0.0)
+        print(f"[SMOKE] startup |qvel| max  : {q0:.3f}  (first ~1 s)")
+        if settings.auto_demo and settings.colony_phase <= 2 and sim.time >= 80.0:
+            clear_ok = cs.boulder_clear_dist() > 0.0
+            print(f"[SMOKE] monolith pad clear  : {'OK' if clear_ok else 'FAIL'} ({cs.boulder_clear_dist():+.2f} m)")
+            ok = ok and clear_ok
     if trial_row is not None:
         print(f"[SMOKE] trial row           : {trial_row}")
         print(f"[SMOKE] trials.csv          : {sim.last_trial_path}")
@@ -322,6 +335,10 @@ def _capture_extra(sim: VisorSim) -> str:
         c = sim.crane
         return (f" sway={math.degrees(math.hypot(*c.sway)):.1f}deg T={c.tension:.0f}N "
                 f"fit={sim.overlay['crane']['status']:.0f} latched={c.latched} phase='{sim.demo_phase}'")
+    if sim.colony is not None:
+        cs = sim.colony
+        return (f" phase={cs.phase} clear={cs.boulder_clear_dist():+.2f} fill={float(np.mean(cs.fill)):.2f} "
+                f"online={cs.mated} team='{cs.target_label()}'")
     return ""
 
 
@@ -463,6 +480,7 @@ class VideoSpec:
     follow: bool = False
     rear_cam_at: Optional[float] = None
     split: bool = False
+    colony_phase: int = 1
 
 
 VIDEOS = [
@@ -472,6 +490,15 @@ VIDEOS = [
     VideoSpec("03_crane_offload_visor", "crane", 0.0, 18.5, (1.8, 6.5, 16.9)),
     VideoSpec("04_crane_baseline_vs_visor_split", "crane", 3.0, 10.0, (3.2, 7.5, 12.9), split=True,
               cam=((1.4, -0.9, TB_BASE + 1.6), 10.5, 62.0, -18.0)),
+    # Scenario C review segments (gitignored under verification_artifacts/videos/)
+    VideoSpec("05_colony_survey_and_boulder_push", "colony", 18.0, 62.0, (20.0, 48.0, 78.0),
+              colony_phase=1, cam=((1.5, 0.2, 1.5), 13.0, 105.0, -26.0)),
+    VideoSpec("06_colony_oru_swap_and_berm", "colony", 0.0, 100.0, (5.0, 50.0, 95.0),
+              colony_phase=3, cam=((0.5, -8.0, 1.4), 16.0, 140.0, -30.0)),
+    VideoSpec("07_colony_truss_and_cable_commissioning", "colony", 0.0, 155.0, (30.0, 80.0, 150.0),
+              colony_phase=5, cam=(( -2.0, -6.5, 1.5), 15.0, 145.0, -24.0)),
+    VideoSpec("08_colony_baseline_vs_visor_split", "colony", 25.0, 35.0, (26.0, 40.0, 58.0),
+              colony_phase=2, split=True, cam=((1.8, 0.15, 1.55), 11.5, 100.0, -24.0)),
 ]
 
 
@@ -488,7 +515,8 @@ def capture_videos(out_dir: Path, base: SimSettings, width: int = 1280, height: 
             if only and not any(o in spec.name for o in only):
                 continue
             t_wall = time.time()
-            st = SimSettings(**{**base.__dict__, "scenario": spec.scenario, "auto_demo": True})
+            st = SimSettings(**{**base.__dict__, "scenario": spec.scenario, "auto_demo": True,
+                                "colony_phase": spec.colony_phase})
             sim = VisorSim(st)
             run_until(sim, spec.t0)
             rend = VisorRenderer(sim, 1.0)

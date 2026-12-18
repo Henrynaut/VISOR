@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
-from .config import LATENCY_DEFAULT, RAY_MAX_DIST, SCENARIOS
+from .config import LATENCY_DEFAULT, RAY_MAX_DIST, SCENARIOS, TC_N_PHASES, canonical_scenario
 
 @dataclass
 class RoverCommand:
@@ -69,6 +69,11 @@ class RoverState:
     wheel_dofs: List[int] = field(default_factory=list)
     acc_adr: int = -1
     gyro_adr: int = -1
+    # Scenario C (colony) only: body-frame drive command + role (None / "" elsewhere)
+    vw_cmd: Optional[Tuple[float, float]] = None   # (v m/s, wz rad/s)
+    lat_cmd: float = 0.0                           # crab (lateral) m/s
+    name: str = ""
+    role: str = ""
 
 
 @dataclass
@@ -180,6 +185,7 @@ class OverlayBundle:
     trailer: Optional[Dict[str, Any]] = None
     dock: Optional[Dict[str, float]] = None
     crane: Optional[Dict[str, Any]] = None
+    colony: Optional[Dict[str, Any]] = None
     n: int = 0
     idx_lat: int = 0
     unc_margin: float = 0.1
@@ -197,6 +203,8 @@ class OverlayBundle:
             ov["dock"] = self.dock
         if self.crane is not None:
             ov["crane"] = self.crane
+        if self.colony is not None:
+            ov["colony"] = self.colony
         return ov
 
 
@@ -218,7 +226,10 @@ class SimSettings:
     stp_rate_hz: float = 50.0            # frame stream rate (clamped to 20-50 Hz)
     stp_wait_terrain: bool = False       # block start-up until STP replies terrain_ready
     dem_manifest: Optional[str] = None   # scene manifest JSON whose DEM replaces the procedural terrain
+    colony_phase: int = 1                # Scenario C: mission phase (1-6) the world is staged at
 
     def __post_init__(self) -> None:
+        self.scenario = canonical_scenario(self.scenario)
+        self.colony_phase = int(min(max(int(self.colony_phase), 1), TC_N_PHASES))
         if self.scenario not in SCENARIOS:
             raise ValueError(f"unknown scenario {self.scenario!r}")

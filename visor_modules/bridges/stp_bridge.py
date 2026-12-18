@@ -354,16 +354,30 @@ def crane_articulation(boom_yaw_rad: float, boom_pitch_rad: float, cable_length_
     }
 
 
+def colony_articulation(arm_q_rad: Sequence[float], cable_length_m: float, habitat_online: bool,
+                        cable_head_m: Vec3, cable_plug_m: Vec3,
+                        datum_offset_cm: Vec3 = (0.0, 0.0, 0.0)) -> Dict[str, Any]:
+    """Scenario C svc_1 arm joints + HV cable endpoints / Habitat B power status."""
+    names = ("arm_yaw_deg", "arm_shoulder_deg", "arm_elbow_deg", "arm_wrist_deg")
+    out: Dict[str, Any] = {n: round(math.degrees(float(q)), 3) for n, q in zip(names, arm_q_rad)}
+    out.update(
+        cable_length_m=round(float(cable_length_m), 4),
+        habitat_b_online=bool(habitat_online),
+        cable_endpoints_cm=[_round_list(visor_pos_to_ue_cm(cable_head_m, datum_offset_cm), 2),
+                            _round_list(visor_pos_to_ue_cm(cable_plug_m, datum_offset_cm), 2)],
+    )
+    return out
+
+
 @dataclass
 class STPFramePacket:
     """
     One MuJoCo -> STP datagram (``type: "frame"``), all spatial values in ``UE_LH_CM_ZUP``.
 
     ``entities``      id -> {pos_cm, quat_xyzw, vel_cm_s}  (ids = scene manifest ``kinematic_entities``)
-    ``articulations`` ``trailer`` {hitch_yaw_deg, hitch_pitch_deg} and/or ``crane`` {boom_yaw_deg,
-                      boom_pitch_deg, cable_length_m, hook_latched, hoist_tension_n, cable_endpoints_cm}
+    ``articulations`` ``trailer`` / ``crane`` / ``colony`` joint digests (see articulation helpers)
     ``overlays``      VISOR affordance digest: ``uncertainty_m``, ``ghosts`` (id -> {pos_cm, quat_xyzw}),
-                      and per scenario ``dock_gate`` (trailer) or ``sway_cone`` + ``drop_reticle`` (crane).
+                      plus per-scenario ``dock_gate``, ``sway_cone``/``drop_reticle``, or colony ``mission``.
     """
 
     seq: int = 0

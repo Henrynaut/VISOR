@@ -29,17 +29,25 @@ LUNAR_GRAVITY = (0.0, 0.0, -1.62)
 G_LUNAR = 1.62
 N_ROVERS_DEFAULT = 3
 
-SCENARIOS = ("wander", "trailer", "crane")
+SCENARIOS = ("wander", "trailer", "crane", "colony")
+SCENARIO_ALIASES = {"swarm": "colony"}   # --scenario swarm == --scenario colony
 SCENARIO_BUTTONS = {
     "wander": "Wander",
     "trailer": "Scen A: Trailer",
     "crane": "Scen B: Crane",
+    "colony": "Scen C: Colony",
 }
 SCENARIO_TITLES = {
     "wander": "Wander - 3-rover patrol",
     "trailer": "A - Trailer backing",
     "crane": "B - Crane offload",
+    "colony": "C - Colony swarm build",
 }
+
+
+def canonical_scenario(name: str) -> str:
+    """Resolve CLI aliases (``swarm`` -> ``colony``)."""
+    return SCENARIO_ALIASES.get(name, name)
 
 # Physics / control timing. One "frame" = one control tick = SUBSTEPS physics
 # steps. 10 x 2 ms = 20 ms, so the 10 Hz SCHEMA.md sample clock is exactly
@@ -170,6 +178,7 @@ KEY_ESCAPE = 256
 KEY_LBRACKET = 91
 KEY_RBRACKET = 93
 KEY_F1, KEY_F2, KEY_F3 = 290, 291, 292
+KEY_F4 = 293
 KEY_LSHIFT, KEY_RSHIFT = 340, 344
 MOD_SHIFT = 0x0001
 
@@ -298,6 +307,91 @@ TA_BAY_HALF = (1.15, 0.95)
 TB_BASE = 0.90
 TRAILER_DEMO_PERIOD = 36.0
 
+# ---------------------------------------------------------------------------
+# Scenario C - multi-robot colony expansion swarm (world m, +x east, +y north)
+# ---------------------------------------------------------------------------
+TC_BASE = 0.90                          # graded Construction Sector B level
+TC_SECTOR_C = (0.5, 0.0)                # ~16 m x 16 m work-zone boundary (corner markers)
+TC_SECTOR_HALF = 8.0
+TC_PAD_C = (0.0, 0.0)                   # Habitat B foundation pad (sintered disc)
+TC_PAD_R = 3.6
+TC_RING_R = 4.6                         # Habitat B pad boundary ring (clearance metric)
+TC_BOULDER_HALF = (1.2, 1.5, 0.9)       # 2.4 x 3.0 x 1.8 m monolith (~3x rover scale)
+TC_BOULDER_MASS = 1200.0                # kg (scaled so 1 rover stalls, 4 clear it)
+TC_BOULDER_MU = 0.5                     # boulder-regolith sliding friction
+TC_SPOIL_C = (8.6, 0.0)                 # spoil zone (boulder destination)
+TC_SPOIL_HALF = (2.0, 2.3)
+TC_HAB_B_C = (-7.5, 0.0)                # Habitat B expansion module (axis +y)
+TC_HAB_B_R = 1.4
+TC_HAB_B_HL = 2.4
+TC_HAB_A_C = (-14.0, 0.0)               # existing pressurized cluster (west / north-west)
+TC_BERM_R = 4.3                         # protective berm crest radius around Habitat B
+TC_BERM_SIGMA = 0.65
+TC_BERM_H = 0.75                        # crest height when 100 % filled
+TC_BERM_ARC_DEG = (8.0, 106.0)          # faces the landing pad (north-east)
+TC_LANES_DEG = (24.0, 46.0, 68.0, 90.0)  # grader lanes (push_1 .. push_4)
+TC_ROCK_R0 = 7.6                        # staged regolith clusters (radius from Habitat B)
+TC_GRADER_R0 = 8.95                     # grader lane start radius
+TC_BLADE_STOP_R = 5.25                  # blade front stop radius (rocks seat on the berm toe)
+TC_BAY_POSE = (1.0, -11.3, math.pi)     # Charging Hub bay: push_1 docks here (facing west)
+TC_SVC_ORU_POSE = (1.55, -12.40, 0.5 * math.pi)  # svc_1 service pose beside the bay
+TC_RACK_SLOTS = ((2.30, -11.95), (2.30, -12.50))  # charging rack: [empty slot, fresh ORU]
+TC_TRUSS_LEN = 6.4
+TC_TRUSS_PIN = 3.1                      # cradle pins at +/- 3.1 m along the truss axis
+TC_TRUSS_START = (8.5, -9.0)            # Staging Yard (truss axis along x)
+TC_TRUSS_GOAL = (-8.0, -6.2)            # Habitat B solar-wing install site
+TC_TRUSS_PATH = ((8.5, -9.0), (3.6, -9.3), (-1.0, -8.2), (-4.9, -6.5), (-8.0, -6.2))
+TC_TRUSS_LIFT = 0.30                    # cradle lift stroke (m)
+TC_HUB_TERMINAL = (-2.5, -10.8)         # Colony Power Hub cable terminal
+TC_PEDESTAL = (-4.0, -3.2)            # Habitat B power receptacle pedestal
+TC_SOCKET_DZ = 0.74                     # receptacle height above the pad
+TC_CABLE_ROUTE = ((-2.5, -10.18), (-2.5, -6.0), (-2.5, -2.2))  # tug_1 centre path while laying
+TC_BEAD_SPACING = 0.55
+TC_N_BEADS = 16
+TC_SCOUT_CRATER = (10.5, 10.5, 3.4)     # overwatch crater (x, y, rim radius)
+TC_SCOUT_OVERWATCH = (8.0, 8.0, 1.25 * math.pi)
+TC_LANDING_C = (17.0, 22.0)
+TC_FISSION_C = (-22.0, -17.0)
+TC_ROVER_NAMES = ("scout_1", "push_1", "push_2", "push_3", "push_4", "tug_1", "svc_1")
+TC_ROVER_ROLES = ("scout", "pusher", "pusher", "pusher", "pusher", "tug", "svc")
+TC_SPAWNS = (
+    (4.2, 3.6, 0.25 * math.pi),          # scout_1
+    (-4.3, 0.375, 0.0),                  # push_1 .. push_4 (staged abreast, west of the monolith)
+    (-4.3, 1.125, 0.0),
+    (-4.3, -0.375, 0.0),
+    (-4.3, -1.125, 0.0),
+    (12.0, -9.0, math.pi),               # tug_1 (truss rear station, front cradle)
+    (5.0, -9.0, math.pi),                # svc_1 (truss front station, rear cradle)
+)
+TC_ROVER_HALF = (0.55, 0.32)            # compact 1.1 m x 0.64 m utility rovers
+TC_WHEEL_R = 0.15
+TC_WHEEL_Z = -0.16                      # chassis -> axle (chassis centre 0.31 m above ground)
+TC_RIDE_H = TC_WHEEL_R - TC_WHEEL_Z     # chassis centre height above the regolith
+TC_PUSH_FMAX = 420.0                    # N traction limit per rover (1 < breakaway < 4)
+TC_LAT_FMAX = 650.0                     # N lateral grip limit
+TC_YAW_TMAX = 380.0                     # N*m skid-steer yaw torque limit
+TC_BATT_WH = 250.0                      # swappable battery ORU (demo-scaled)
+TC_BATT_LOW = 0.25
+TC_N_PHASES = 6
+TC_PHASE_TITLES = (
+    "Site Survey & Hazard Mapping",
+    "Swarm Boulder Clearing",
+    "Hot-Swap Battery ORU Servicing",
+    "Protective Habitat Berm",
+    "Cooperative Solar Truss Transport",
+    "Power Cable & Wing Commissioning",
+)
+TC_PHASE_SHORT = ("P1 Survey", "P2 Clear", "P3 ORU", "P4 Berm", "P5 Truss", "P6 Cable")
+TC_PHASE_TEAMS = (
+    "Scout Overwatch", "Swarm Pushers", "ORU Service", "Swarm Graders", "Truss Team", "Cable Team",
+)
+# Supervisory target groups (Tab cycles groups, then individual rovers)
+TC_GROUPS = (
+    ("Swarm Pushers", (1, 2, 3, 4)),
+    ("ORU Service", (6, 1)),
+    ("Truss Team", (5, 6)),
+)
+
 # mjr_overlay metrics (fonts 100/150/200)
 OVERLAY_LINE_EXTRA = 5
 OVERLAY_INSET = 6
@@ -307,6 +401,7 @@ class ScenarioId(str, Enum):
     WANDER = "wander"
     TRAILER = "trailer"
     CRANE = "crane"
+    COLONY = "colony"
 
 
 class ControlMode(str, Enum):

@@ -41,6 +41,7 @@ from visor_modules.config import (
     SCENARIO_BUTTONS, SCENARIO_TITLES, SCENARIOS, SCHEMA_PATH, SETTLE_S, SKID_KV,
     SKID_KW, SLEW_RATE, STAGE_H, STAGE_HALF, SUBSTEPS, SUN_ELEV_DEG,
     SUN_TRAVEL_AZ_DEG, SWAY_AMBER_DEG, SWAY_RED_DEG, TA_BASE, TA_BAY_C, TA_BAY_HALF,
+    TC_BATT_LOW, TC_N_PHASES, TC_PHASE_TITLES, TC_ROVER_NAMES, TC_ROVER_ROLES, TC_WHEEL_R,
     TA_DOCK_FACE_X, TA_DOCK_TRAILER_X, TA_DOCK_Y, TA_DOCK_Z, TA_HUB_C, TA_HUB_R,
     TA_PAD_C, TA_PAD_HALF, TA_SPAWN, TB_BASE, TERRAIN_HALF_X, TERRAIN_HALF_Y,
     TRAILER_BED, TRAILER_COLUMNS, TRAILER_DEMO_PERIOD, TRAILER_HALF_W,
@@ -82,6 +83,8 @@ from visor_modules.mujoco_sim.scenarios import (
     crane_tip_offset,
     export_scene_manifest,
 )
+from visor_modules.mujoco_sim.colony import BREAKAWAY_N, KEEPOUT_R, ColonyFleet, ColonySystem
+from visor_modules.mujoco_sim.colony_world import build_colony_world
 from visor_modules.mujoco_sim.terrain import (
     TerrainMap,
     generate_heightfield,
@@ -767,6 +770,8 @@ class VisorSim:
             world = build_trailer_world(rng)
         elif self.scenario == "crane":
             world = build_crane_world(rng)
+        elif self.scenario == "colony":
+            world = build_colony_world(rng)
         else:
             raise ValueError(f"unknown scenario {self.scenario!r}")
         self.world = world
@@ -786,12 +791,17 @@ class VisorSim:
             self.model.tex_data[ta : ta + tex.size] = tex.reshape(-1)
         self.data = mujoco.MjData(self.model)
 
-        variants = {"wander": ["std"] * 3, "trailer": ["tractor"], "crane": ["carrier"]}[self.scenario]
+        variants = {"wander": ["std"] * 3, "trailer": ["tractor"], "crane": ["carrier"],
+                    "colony": [f"colony_{r}" for r in TC_ROVER_ROLES]}[self.scenario]
         self.fleet = FleetController(world.n_rovers, rng, variants)
         self.fleet.set_latency(settings.latency_s)
         self.fleet.bind(self.model)
         self._settle_static_geometry()
-        self._place_rovers()
+        self.colony: Optional[ColonySystem] = None
+        if self.scenario == "colony":
+            self._bind_colony(settings.colony_phase)
+        else:
+            self._place_rovers()
 
         self.trailer = TrailerRig(self.model) if self.scenario == "trailer" else None
         self.crane = CraneRig(self.model) if self.scenario == "crane" else None
@@ -805,7 +815,7 @@ class VisorSim:
         self.delay = CommandDelayBuffer()
         self.applied = OperatorInput()
         self.last_op = OperatorInput()
-        self.demo_active = settings.auto_demo and self.scenario in ("trailer", "crane")
+        self.demo_active = settings.auto_demo and self.scenario in ("trailer", "crane", "colony")
         self.demo_t0 = 0.0
         self.demo_phase = ""
         self.demo_vw: Optional[Tuple[float, float]] = None
@@ -826,7 +836,8 @@ class VisorSim:
         for r in self.fleet.rovers:
             r.cmd.mode = default_mode
 
-        self.motors = [MaxonECi52(gear=50.0, eta=0.80) for _ in self.fleet.rovers]
+        self.motors = ([MaxonECi52(gear=50.0, eta=0.80) for _ in self.fleet.rovers] if self.colony is None
+                       else self.colony.motors)
         self.wheel_torque = [0.0] * len(self.fleet.rovers)
         self.ray_cache: dict = {}
         self.overlay: Dict[str, object] = {}
@@ -862,6 +873,8 @@ class VisorSim:
         """
         m, d = self.model, self.data
         d.ctrl[:] = 0.0
+        if self.colony is not None:
+            self.colony.hold_ctrl(d)
         if self.crane is not None:
             c = self.crane
             d.ctrl[c.a_yaw], d.ctrl[c.a_pitch], d.ctrl[c.a_hoist] = c.yaw_target, c.pitch_target, c.cable
@@ -869,6 +882,8 @@ class VisorSim:
             mujoco.mj_step(m, d)
         for r in self.fleet.rovers:  # bleed residual settling velocity
             d.qvel[r.qvel_adr : r.qvel_adr + 6] *= 0.0
+        if self.colony is not None:
+            self.colony.after_settle()
         d.time = 0.0
         mujoco.mj_forward(m, d)
         mujoco.mj_rnePostConstraint(m, d)
@@ -898,6 +913,19 @@ class VisorSim:
                 for dy in np.linspace(-PAD_HALF * 0.6, PAD_HALF * 0.6, 5)
             ]
             m.geom_pos[gid][2] = float(np.median(hs)) + 0.02
+
+    def _bind_colony(self, phase: int) -> None:
+        """Scenario C: body-frame drive hooks on the shared FleetController + mission / props system."""
+        fleet = self.fleet
+        ColonyFleet.bind_extra(fleet, self.model)
+        fleet.sense = lambda m, d, rc: ColonyFleet.sense(fleet, m, d, rc, cast_rangefinder_fan)
+        fleet.write_controls = lambda d: ColonyFleet.write_controls(fleet, d)
+
+        def _update(m, d, rc, applied, demo_vw):
+            fleet.sense(m, d, rc)
+            self.colony.pre_frame(applied)
+        fleet.update = _update
+        self.colony = ColonySystem(self, phase)
 
     def _place_rovers(self) -> None:
         """Spawn each chassis just above the local terrain (no buried wheels)."""
@@ -945,6 +973,9 @@ class VisorSim:
         self.delay.clear()
 
     def brake(self) -> None:
+        if self.colony is not None:        # Space: pause / resume the colony mission (all rovers hold)
+            self.colony.paused = not self.colony.paused
+            return
         self.demo_active = False
         self.fleet.brake("AUTO" if self.scenario == "wander" else "HOLD")
         if self.crane is not None:
@@ -1003,7 +1034,7 @@ class VisorSim:
         if ext is not None and not op.any_active:
             op = ext  # external (ROS 2 / STP) supervisory command
         self.last_op = op
-        if op.any_active and self.demo_active:
+        if op.any_active and self.demo_active and self.colony is None:
             self.demo_active = False  # operator takes over
             for r in self.fleet.rovers:
                 if r.cmd.mode == "DEMO":
@@ -1051,10 +1082,14 @@ class VisorSim:
 
     def _post_frame(self) -> None:
         d = self.data
-        for k, r in enumerate(self.fleet.rovers):
-            tau = max(abs(float(d.actuator_force[a])) for a in r.act_ids)
-            self.wheel_torque[k] = tau
-            self.motors[k].step(tau, FRAME_DT)
+        if self.colony is not None:
+            self.colony.post_frame()           # drive-force -> wheel torque -> Maxon I / T, SOC, props
+            self.wheel_torque = [float(v) for v in self.colony.wheel_tau]
+        else:
+            for k, r in enumerate(self.fleet.rovers):
+                tau = max(abs(float(d.actuator_force[a])) for a in r.act_ids)
+                self.wheel_torque[k] = tau
+                self.motors[k].step(tau, FRAME_DT)
         self.fleet.sense(self.model, self.data, self.ray_cache)
         if self.trailer is not None:
             self.trailer.measure(self.model, d, self.selected.speed)
@@ -1155,6 +1190,8 @@ class VisorSim:
                        sway_env_deg=round(math.degrees(cf["theta_env"]), 2),
                        bed_fit=["green", "amber", "red"][int(cf["status"])],
                        tension_ratio=round(cf["tension_ratio"], 3), hook_latched=bool(self.crane.latched))
+        if self.colony is not None:
+            out.update(self.colony.summary())
         return out
 
     # --- metrics -----------------------------------------------------------
@@ -1188,6 +1225,8 @@ class VisorSim:
             b["jackknife"] = abs(math.degrees(tr.psi)) > HITCH_RED_DEG
         if self.crane is not None:
             b["payload_impact"] = self.crane.payload_contact_other
+        if self.colony is not None:
+            b["rover_keepout"] = self.colony.min_rover_gap()[0] < KEEPOUT_R
         k = self.fleet.selected
         lim = {
             "wheel_current": self.motors[k].current > MaxonECi52.I_MAX_CONT,
@@ -1246,7 +1285,36 @@ class VisorSim:
                 hoist_tension=c.tension, hoist_current=c.hoist_motor.current,
                 hoist_temp=c.hoist_motor.temp,
             )
+        if self.colony is not None:
+            self._colony_row(row)
         return row
+
+    def _colony_row(self, row: Dict[str, float]) -> None:
+        """Scenario C mapping onto the unchanged 43 SCHEMA columns (see SCHEMA.md section 5)."""
+        cs = self.colony
+        r = self.selected
+        u_v, u_w = r.vw_cmd if r.vw_cmd is not None else (0.0, 0.0)
+        v_body = float(row["vx"])
+        wheel_w = float(np.mean([self.data.qvel[j] for j in r.wheel_dofs]))
+        v_wheel = TC_WHEEL_R * wheel_w
+        row.update(u_v_cmd=u_v, u_w_cmd=u_w, track_err_v=u_v - v_body,
+                   wheel_slip=(v_wheel - v_body) / max(abs(v_wheel), 0.05))
+        pay = cs.payload()
+        team = cs.team()
+        q = self.data.qpos
+        row.update(
+            payload_x=pay[0], payload_y=pay[1], payload_z=pay[2],
+            cable_length=cs.cable_length(),
+            boom_yaw=float(q[cs.arm_q[0]]), boom_pitch=float(q[cs.arm_q[1]]),
+            hoist_tension=cs.team_force(),
+            hoist_current=max(self.motors[i].current for i in team),
+            hoist_temp=max(self.motors[i].temp for i in team),
+        )
+        if cs.phase >= 5:
+            tp = self.data.xpos[cs.truss]
+            tyaw = yaw_from_mat(self.data.xmat[cs.truss].reshape(3, 3))
+            row.update(hitch_angle=wrap_pi(tyaw - (r.yaw + (math.pi if r.index in (5, 6) else 0.0))),
+                       trailer_x=tp[0], trailer_y=tp[1], trailer_yaw=tyaw)
 
     # --- predictive overlays (computed once per frame) ----------------------
 
@@ -1279,12 +1347,16 @@ class VisorSim:
         lat = self.fleet.latency_s
         delayed = " (cmd delayed)" if self.delay_mode == "SIM" and sel.cmd.mode == "MANUAL" else ""
         who = "Carrier" if self.scenario == "crane" else f"Rover {sel.index + 1}"
+        if self.colony is not None:
+            who = sel.name
         rows = [
             ("VISOR | Lunar South Pole", f"Scenario {SCENARIO_TITLES[self.scenario]}"),
             ("Selected", f"{who}  {self.mode_label(sel)}{delayed}"),
             ("Speed / Min range", f"{sel.speed:.2f} m/s   {sel.min_range:.2f} m"),
             ("RTT latency / Delay", f"{lat:.2f} s   {self.delay_mode}"),
         ]
+        if self.colony is not None:
+            rows.extend(self._colony_status())
         if self.scenario == "wander":
             n_auto = sum(r.cmd.mode == "AUTO" for r in self.fleet.rovers)
             rows.append(("Fleet", f"{n_auto} auto  {len(self.fleet.rovers) - n_auto} manual/hold"))
@@ -1317,7 +1389,7 @@ class VisorSim:
             rows.append(("Hook (E) / Bed fit", f"{hook}   {fit}"))
         m = self.motors[k]
         rows.append(("Drive motor I / T", f"{m.current:.2f} A   {m.temp:.1f} C"))
-        if self.demo_active:
+        if self.demo_active and self.colony is None:
             rows.append(("Auto demo", self.demo_phase))
         if self.trial is not None:
             tr_ = self.trial
@@ -1326,6 +1398,37 @@ class VisorSim:
             rows.append(("Trial", "idle"))
         if self.recorder is not None:
             rows.append(("Rollout CSV", f"REC {self.recorder.rows} rows @10Hz"))
+        return rows
+
+
+    def _colony_status(self) -> List[Tuple[str, str]]:
+        cs = self.colony
+        hot = [i for i in range(cs.n) if self.motors[i].temp > 70.0 or cs.soc[i] < TC_BATT_LOW]
+        state = "PAUSED" if cs.paused else ("AUTO" if self.demo_active else "SUPERVISED")
+        rows = [
+            ("Mission phase", f"{cs.phase}/{TC_N_PHASES}  {TC_PHASE_TITLES[cs.phase - 1]}  [{state}]"),
+            ("Step", cs.phase_step or "-"),
+            ("Active sub-team", cs.target_label()),
+            ("Swarm health", f"SOC min {np.min(cs.soc) * 100:.0f}%   Maxon Tmax {max(mm.temp for mm in self.motors):.0f} C"
+                             + (f"   ALERT {', '.join(TC_ROVER_NAMES[i] for i in hot)}" if hot else "   all nominal")),
+        ]
+        if cs.phase <= 2:
+            ok = cs.push["total"] >= 0.98 * BREAKAWAY_N
+            rows.append(("Force share / need", f"{cs.push['total']:5.0f} N / {BREAKAWAY_N:.0f} N  {'OK' if ok else 'LOW'}"))
+            rows.append(("Pad ring clearance", f"{cs.boulder_clear_dist():+.2f} m"))
+        elif cs.phase == 3:
+            rows.append(("push_1 ORU / drive", f"SOC {cs.soc[1] * 100:.0f}%   {self.motors[1].temp:.0f} C"))
+            rows.append(("ORU-A / ORU-B", f"{cs.oru_at['a']}  /  {cs.oru_at['b']}"))
+        elif cs.phase == 4:
+            rows.append(("Berm fill (lanes)", f"{np.mean(cs.fill) * 100:3.0f}%   " +
+                         " ".join(f"{f * 100:3.0f}" for f in cs.fill)))
+        elif cs.phase == 5:
+            f = cs.formation
+            st = ["OK", "CAUTION", "CORRECT"][int(f["status"])]
+            rows.append(("Formation drift", f"{f['drift']:+.2f} m (max {f['drift_max']:.2f})  {st}"))
+        else:
+            rows.append(("Cable laid / plug", f"{cs.cable_length():.1f} m   {cs.plug_at.upper()}"))
+            rows.append(("Habitat B power", "ONLINE" if cs.mated else "offline"))
         return rows
 
 

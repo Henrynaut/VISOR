@@ -24,8 +24,9 @@ from visor_modules.config import (
     HITCH_AMBER_DEG, HITCH_GAUGE_AMBER, HITCH_GAUGE_RED, HITCH_LIMIT,
     HITCH_PITCH_LIMIT, HITCH_RED_DEG, HITCH_X, HITCH_Z, HOIST_ACCEL, HOIST_DRUM_R,
     HOIST_KP, HOIST_KV, HOIST_RATE, HOIST_TENSION_LIMIT, HOOK_ABOVE_COM, HOOK_MASS,
-    IDLE_SPEED, KEY_ESCAPE, KEY_F1, KEY_F2, KEY_F3, KEY_LBRACKET, KEY_LSHIFT,
+    IDLE_SPEED,     KEY_ESCAPE, KEY_F1, KEY_F2, KEY_F3, KEY_F4, KEY_LBRACKET, KEY_LSHIFT,
     KEY_RBRACKET, KEY_RSHIFT, KEY_SPACE, KEY_TAB, LANDER_XY, LATENCY_DEFAULT,
+    TC_BASE, TC_GROUPS, TC_N_PHASES, TC_PHASE_SHORT, TC_ROVER_HALF, TC_ROVER_NAMES,
     LATENCY_MAX, LATENCY_MIN, LATENCY_STEP, LUFF_RATE, LUNAR_GRAVITY, MAN_V, MAN_W,
     MOD_SHIFT, MOONBOT_DIR, N_ROVERS_DEFAULT, OVERLAY_INSET, OVERLAY_LINE_EXTRA,
     PAD_CENTER, PAD_HALF, PAYLOAD_HH, PAYLOAD_MASS, PAYLOAD_R, PAYLOAD_TOP,
@@ -379,6 +380,8 @@ def _rays_visible(sim: "VisorSim", rover: RoverState) -> Tuple[bool, bool]:
         return moving, False             # parked carrier: never stab into the crane legs
     if sim.scenario == "trailer":
         return v_cmd > 0.02, v_cmd < -0.02
+    if sim.scenario == "colony":
+        return rover.index == sim.fleet.selected and moving, False
     return True, False
 
 
@@ -393,6 +396,7 @@ def populate_overlay_geoms(scn: mujoco.MjvScene, sim: VisorSim, pip: bool = Fals
     drape = _Drape(sim)
     unc = float(ov.get("unc_margin", 0.1))
     k_lat = ov["idx_lat"]
+    colony = sim.colony is not None
     for rover in fleet.rovers:
         selected = rover.index == fleet.selected
         rf = ov["rovers"][rover.index]
@@ -403,11 +407,13 @@ def populate_overlay_geoms(scn: mujoco.MjvScene, sim: VisorSim, pip: bool = Fals
         if parked:
             continue  # drop-zone reticle owns the carrier; no redundant keep-out
         moving = abs(rf["v"]) > 0.02 or rover.speed > 0.05
-        if moving and lat > 1e-6:
+        if moving and lat > 1e-6 and not colony:
             draw_swept_ribbon(scn, drape, rf["center"], rf["yaws"], k_lat, 0.62 if selected else 0.45,
                               a0=0.22 if selected else 0.10, a1=0.06 if selected else 0.03)
-        if moving:
+        if moving and not colony:
             draw_prediction_arc(scn, drape, rf["center"], k_lat, selected=selected)
+        if colony:
+            continue  # compact pill envelopes + phase overlays drawn below
         pills = [rover_pill(rover.pos, rover.yaw)]
         if rover.variant == "tractor" and sim.trailer is not None:
             pills.append(trailer_pill(sim.trailer.center, sim.trailer.yaw))
@@ -423,20 +429,23 @@ def populate_overlay_geoms(scn: mujoco.MjvScene, sim: VisorSim, pip: bool = Fals
                 draw_ghost_rover(scn, gpos, gyaw)
 
     # Proximity-reactive rock keep-outs (only near the selected vehicle).
-    sel = sim.selected
-    refs = [sel.pos[:2]] + ([sim.trailer.center[:2]] if sim.trailer is not None else [])
-    for bid, rad in sim.rock_info:
-        rp = sim.data.xpos[bid]
-        d = min(math.hypot(rp[0] - r[0], rp[1] - r[1]) for r in refs) - rad
-        if d < 6.0:
-            a = 0.12 + 0.45 * (1.0 - max(d, 0.0) / 6.0)
-            draw_draped_ring(scn, drape, rp[0], rp[1], rad + ROCK_KEEPOUT_MARGIN * 0.6,
-                             (1.0, 0.35, 0.22, a), 28, 0.010, dashed=True)
+    if not colony:
+        sel = sim.selected
+        refs = [sel.pos[:2]] + ([sim.trailer.center[:2]] if sim.trailer is not None else [])
+        for bid, rad in sim.rock_info:
+            rp = sim.data.xpos[bid]
+            d = min(math.hypot(rp[0] - r[0], rp[1] - r[1]) for r in refs) - rad
+            if d < 6.0:
+                a = 0.12 + 0.45 * (1.0 - max(d, 0.0) / 6.0)
+                draw_draped_ring(scn, drape, rp[0], rp[1], rad + ROCK_KEEPOUT_MARGIN * 0.6,
+                                 (1.0, 0.35, 0.22, a), 28, 0.010, dashed=True)
 
     if sim.trailer is not None and "trailer" in ov:
         _draw_trailer_overlays(scn, sim, ov, drape, pip)
     if sim.crane is not None and "crane" in ov:
         _draw_crane_overlays(scn, sim, ov["crane"])
+    if sim.colony is not None and "colony" in ov:
+        _draw_colony_overlays(scn, sim, ov["colony"], drape, pip)
 
 
 def _draw_hitch_gauge(scn, sim: VisorSim, psi_pred: float) -> None:
@@ -548,6 +557,175 @@ def _draw_trailer_overlays(scn, sim: VisorSim, ov, drape: _Drape, pip: bool = Fa
         _draw_dock_gate(scn, sim, ov["dock"], drape)
     if rear_rays:
         draw_rangefinder_rays(scn, tr.rear_rays)
+
+
+def _draw_colony_overlays(scn, sim: VisorSim, cf, drape: _Drape, pip: bool = False) -> None:
+    """Scenario C VISOR affordances: pad ring, push ghosts, pills, ORU/berm/truss/cable cues."""
+    hx, hy = TC_ROVER_HALF
+    # Inter-rover rounded-pill keep-outs (compact utility chassis, not LTV envelopes).
+    team = set(cf.get("team", []))
+    for pill in cf.get("pills", []):
+        i = int(pill["i"])
+        if pip and i == sim.fleet.selected:
+            continue
+        lvl = int(pill["level"])
+        selected = i in team or i == sim.fleet.selected
+        a = (0.75 if selected else 0.28) * (1.0 if lvl < 2 else 1.15)
+        col = risk_rgba(lvl, a)
+        p = pill["pos"]
+        env = [((p[0], p[1], pill["yaw"], max(hx - 0.12, 0.18), hy + 0.18))]
+        draw_envelope(scn, drape, env, col, 0.011 if selected else 0.008)
+        if selected and lvl > 0:
+            outer = [(env[0][0], env[0][1], env[0][2], env[0][3], env[0][4] + 0.12)]
+            draw_envelope(scn, drape, outer, risk_rgba(lvl, 0.40), 0.008, dashed=True, n_arc=10)
+
+    pad = cf.get("pad")
+    if pad is not None:
+        col = risk_rgba(int(pad["status"]), 0.88)
+        draw_draped_ring(scn, drape, pad["c"][0], pad["c"][1], pad["r"], col, 48, 0.014)
+        _add_label(scn, drape.p(pad["c"][0] + pad["r"] + 0.4, pad["c"][1], 0.25),
+                   f"pad clear {pad['clear']:+.2f} m")
+
+    bd = cf.get("boulder")
+    if bd is not None and bd.get("flagged"):
+        bp, half, yaw = bd["pos"], bd["half"], bd["yaw"]
+        mat = rot_z(yaw)
+        draw_box_wire(scn, bp, mat, half, (1.0, 0.78, 0.20, 0.85), 1.8)
+        ghost = bd.get("ghost") or []
+        k_lat = int(bd.get("k_lat", 0))
+        for k in range(0, min(len(ghost) - 1, max(k_lat, 1))):
+            if k % 2:
+                continue
+            a, b = ghost[k], ghost[k + 1]
+            f = k / max(k_lat, 1)
+            _add_capsule(scn, drape.p(a[0], a[1], 0.06), drape.p(b[0], b[1], 0.06),
+                         0.018, (0.25, 0.95, 0.85, 0.80 - 0.35 * f))
+        for k in range(k_lat + 2, len(ghost), 3):
+            g = ghost[k]
+            _add_sphere(scn, drape.p(g[0], g[1], 0.08), 0.05, (0.25, 0.95, 0.85, 0.22))
+
+    push = cf.get("push")
+    if push is not None and (push.get("active") or any(push.get("contact") or [])):
+        shares = push.get("share") or []
+        contacts = push.get("contact") or []
+        for j, i in enumerate((1, 2, 3, 4)):
+            if j >= len(shares):
+                break
+            p = sim.data.xpos[sim.fleet.rovers[i].body_id]
+            ok = bool(contacts[j]) if j < len(contacts) else False
+            frac = float(np.clip(shares[j], 0.0, 1.2))
+            col = (0.20, 1.0, 0.45, 0.90) if (ok and push.get("ok")) else risk_rgba(0 if frac > 0.6 else 1, 0.85)
+            tip = drape.p(p[0] + 0.55, p[1], 0.55 + 0.55 * frac)
+            _add_capsule(scn, drape.p(p[0] + 0.55, p[1], 0.15), tip, 0.035, col)
+        need = float(push.get("need", 0.0))
+        tot = float(push.get("total", 0.0))
+        if bd is not None:
+            hz = float(bd["half"][2])
+            _add_label(scn, np.asarray(bd["pos"]) + np.array([0, 0, hz + 0.55]),
+                       f"push {tot:.0f}/{need:.0f} N")
+
+    spoil = cf.get("spoil")
+    if spoil is not None and bd is not None:
+        sc, sh = spoil["c"], spoil["half"]
+        draw_rect_outline(scn, drape.p(sc[0], sc[1], 0.04), np.eye(3), sh[0], sh[1],
+                          (0.35, 0.85, 1.0, 0.45), 0.010, dashed=6)
+
+    oru = cf.get("oru")
+    if oru is not None:
+        base = np.asarray(oru["base"], dtype=float)
+        reach = float(oru["reach"])
+        # Grounded planar reach ring (no opaque dome).
+        draw_draped_ring(scn, drape, base[0], base[1], reach, (0.25, 0.85, 1.0, 0.55), 40, 0.010, dashed=True)
+        bay = np.asarray(oru["bay"], dtype=float)
+        grip = np.asarray(oru["grip"], dtype=float)
+        ok = bool(oru.get("ok"))
+        col = (0.20, 1.0, 0.45, 0.95) if ok else (0.95, 0.75, 0.15, 0.90)
+        # Green ORU insertion corridor: thin vertical gate into the bay (not a red shell).
+        for sy in (-0.12, 0.12):
+            a = bay + np.array([-0.05, sy, 0.02])
+            b = bay + np.array([-0.05, sy, 0.28])
+            _add_capsule(scn, a, b, 0.012, col)
+        _add_capsule(scn, bay + np.array([-0.05, -0.12, 0.28]), bay + np.array([-0.05, 0.12, 0.28]), 0.012, col)
+        _add_capsule(scn, grip, bay + np.array([0, 0, 0.12]), 0.010, list(col[:3]) + [0.55])
+        _add_label(scn, bay + np.array([0, 0, 0.42]), "ORU corridor" + (" OK" if ok else ""))
+
+    berm = cf.get("berm")
+    if berm is not None:
+        cxy, r = berm["c"], float(berm["r"])
+        a0, a1 = berm["arc"]
+        fills = berm.get("fill") or []
+        n = 36
+        pts = []
+        for i in range(n + 1):
+            ang = math.radians(a0 + (a1 - a0) * i / n)
+            pts.append(drape.p(cxy[0] + r * math.cos(ang), cxy[1] + r * math.sin(ang), 0.05))
+        mean_f = float(np.mean(fills)) if fills else 0.0
+        col = (0.25, 0.95, 0.55, 0.85) if mean_f > 0.85 else (0.95, 0.75, 0.20, 0.80)
+        for i in range(n):
+            _add_capsule(scn, pts[i], pts[i + 1], 0.016, col)
+        stop_r = float(berm.get("stop_r", r))
+        for lane in berm.get("lanes") or []:
+            th = math.radians(float(lane))
+            p0 = drape.p(cxy[0] + (stop_r + 0.2) * math.cos(th), cxy[1] + (stop_r + 0.2) * math.sin(th), 0.04)
+            p1 = drape.p(cxy[0] + (stop_r + 2.8) * math.cos(th), cxy[1] + (stop_r + 2.8) * math.sin(th), 0.04)
+            _dashed(scn, [p0, p1], 0.008, (0.85, 0.90, 1.0, 0.40))
+        _add_label(scn, drape.p(cxy[0] + r * 0.7, cxy[1] + r * 0.7, 0.35), f"berm {mean_f * 100:.0f}%")
+
+    truss = cf.get("truss")
+    if truss is not None:
+        path = truss.get("path") or []
+        if len(path) >= 2:
+            pts = [drape.p(x, y, 0.05) for x, y in path]
+            st = int(truss.get("status", 0))
+            col = risk_rgba(st, 0.80)
+            for i in range(len(pts) - 1):
+                _add_capsule(scn, pts[i], pts[i + 1], 0.020, list(col[:3]) + [0.35])
+                # Formation corridor shoulders (+/- tol).
+                dx, dy = path[i + 1][0] - path[i][0], path[i + 1][1] - path[i][1]
+                L = math.hypot(dx, dy) + 1e-9
+                nx, ny = -dy / L, dx / L
+                tol = float(truss.get("tol", 0.35))
+                for s in (-tol, tol):
+                    a = drape.p(path[i][0] + s * nx, path[i][1] + s * ny, 0.04)
+                    b = drape.p(path[i + 1][0] + s * nx, path[i + 1][1] + s * ny, 0.04)
+                    _dashed(scn, [a, b], 0.008, list(col[:3]) + [0.55])
+        # Live lateral-drift alignment bar above the truss mid-span.
+        tp = np.asarray(truss["pos"], dtype=float)
+        drift = float(truss.get("drift", 0.0))
+        st = int(truss.get("status", 0))
+        bar_c = tp + np.array([0.0, 0.0, 0.55])
+        _add_capsule(scn, bar_c + np.array([0, -0.55, 0]), bar_c + np.array([0, 0.55, 0]), 0.012,
+                     (0.75, 0.80, 0.85, 0.55))
+        tip = bar_c + np.array([0.0, float(np.clip(drift, -0.55, 0.55)), 0.0])
+        _add_capsule(scn, bar_c, tip, 0.022, risk_rgba(st, 0.95))
+        _add_sphere(scn, tip, 0.05, risk_rgba(st, 0.98))
+        _add_label(scn, bar_c + np.array([0, 0, 0.25]), f"drift {drift:+.2f} m")
+
+    cable = cf.get("cable")
+    if cable is not None:
+        route = cable.get("route") or []
+        if len(route) >= 2:
+            pts = [drape.p(x, y, 0.04) for x, y in route]
+            for i in range(len(pts) - 1):
+                _add_capsule(scn, pts[i], pts[i + 1], 0.018, (0.30, 0.90, 1.0, 0.35))
+                dx, dy = route[i + 1][0] - route[i][0], route[i + 1][1] - route[i][1]
+                L = math.hypot(dx, dy) + 1e-9
+                nx, ny = -dy / L, dx / L
+                for s in (-0.55, 0.55):
+                    a = drape.p(route[i][0] + s * nx, route[i][1] + s * ny, 0.03)
+                    b = drape.p(route[i + 1][0] + s * nx, route[i + 1][1] + s * ny, 0.03)
+                    _dashed(scn, [a, b], 0.008, (0.30, 0.90, 1.0, 0.50))
+        sock = np.asarray(cable["socket"], dtype=float)
+        plug = np.asarray(cable["plug"], dtype=float)
+        ok = bool(cable.get("gate_ok") or cable.get("mated"))
+        col = (0.20, 1.0, 0.45, 0.95) if ok else (0.95, 0.70, 0.15, 0.90)
+        # Green receptacle alignment gate (thin ring + corridor, no opaque shell).
+        yz = np.array([[0, 0, 1.0], [0, 1.0, 0], [-1.0, 0, 0]])
+        draw_circle_wire(scn, sock, yz, 0.12, col, 2.4, 28)
+        draw_circle_wire(scn, sock, yz, 0.06, col, 1.8, 20)
+        _add_capsule(scn, plug, sock, 0.012, list(col[:3]) + [0.65])
+        _add_label(scn, sock + np.array([0.05, 0, 0.28]),
+                   "Habitat B ONLINE" if cable.get("mated") else f"plug err {cable.get('err', 0):.2f} m")
 
 
 def _draw_crane_overlays(scn, sim: VisorSim, cf) -> None:
@@ -809,6 +987,8 @@ class VisorRenderer:
             return "PILOT CAM - CRANE BOOM-TIP"
         if sim.trailer is not None:
             return "PILOT CAM - ROVER 1 " + ("REAR HITCH (V)" if self.pilot_view == "rear" else "FWD MAST (V)")
+        if sim.colony is not None:
+            return "PILOT CAM - scout_1 MAST LiDAR"
         return f"PILOT CAM - ROVER {sim.fleet.selected + 1}"
 
     def _update_pilot_camera(self) -> None:
@@ -825,6 +1005,15 @@ class VisorRenderer:
             eye = c.tip + hdir * 1.0 + side * 0.7 + up * 1.2
             bed = sim.overlay.get("crane", {}).get("bed_c", c.payload_pos)
             target = 0.5 * c.payload_pos + 0.5 * np.asarray(bed)
+            set_free_camera(self.pilot_cam, eye, target)
+            return
+        if sim.colony is not None:
+            # scout_1 mast camera feeds Pilot Cam PiP (pan/tilt site frame).
+            sid = sim.colony.mast_cam
+            eye = sim.data.site_xpos[sid].copy()
+            R = sim.data.site_xmat[sid].reshape(3, 3)
+            fwd = R[:, 0]
+            target = eye + fwd * 8.0 + R[:, 2] * 0.15
             set_free_camera(self.pilot_cam, eye, target)
             return
         sel = sim.selected
@@ -958,7 +1147,12 @@ class VisorRenderer:
             c = sim.crane
             rows.append(("Sway", f"{math.degrees(math.hypot(*c.sway)):.1f} deg"))
             rows.append(("Tension", f"{c.tension:.0f} N  {'LATCHED' if c.latched else 'RELEASED'}"))
-        if sim.demo_active and sim.demo_phase:
+        if sim.colony is not None:
+            cs = sim.colony
+            rows.append(("Phase", f"{cs.phase}/{TC_N_PHASES}  {TC_PHASE_SHORT[cs.phase - 1]}"))
+            rows.append(("Team", cs.target_label()))
+            rows.append(("Health", f"SOC {np.min(cs.soc) * 100:.0f}%  Tmax {max(m.temp for m in cs.motors):.0f}C"))
+        if sim.demo_active and sim.demo_phase and sim.colony is None:
             rows.append(("Phase", sim.demo_phase))
         col1 = max(self._text_w(a) for a, _ in rows)
         col2 = max(self._text_w(b) for _, b in rows)
@@ -995,11 +1189,26 @@ class VisorRenderer:
                 rr.append((f"[ Rover {i + 1} ]", "rover", i, on if i == sim.fleet.selected else off))
             auto_on = sim.selected.cmd.mode == "AUTO"
             rr.append(("[ Auto Wander ]", "auto", -1, (0.12, 0.40, 0.55) if auto_on else (0.40, 0.22, 0.12)))
+        elif sim.colony is not None:
+            cs = sim.colony
+            for gi, (label, _members) in enumerate(TC_GROUPS):
+                short = label.split()[0] if " " in label else label
+                active = cs.target_group == gi
+                rr.append((f"[ {short} ]", "colony_target", gi, on if active else off))
+            rr.append(("[ Auto Demo ]", "auto", -1, (0.12, 0.40, 0.55) if sim.demo_active else (0.40, 0.22, 0.12)))
+            rows.append(rr)
+            pr = []
+            for ph in range(1, TC_N_PHASES + 1):
+                pr.append((f"[ {TC_PHASE_SHORT[ph - 1]} ]", "phase", ph,
+                           on if cs.phase == ph else off))
+            rows.append(pr)
+            rr = []  # already appended; skip default append below
         else:
             who = "Carrier" if sim.scenario == "crane" else "Rover 1"
             rr.append((f"[ {who} ]", "rover", 0, on))
             rr.append(("[ Auto Demo ]", "auto", -1, (0.12, 0.40, 0.55) if sim.demo_active else (0.40, 0.22, 0.12)))
-        rows.append(rr)
+        if rr:
+            rows.append(rr)
         rows.append([
             ("[ VISOR: ON ]" if sim.visor_on else "[ BASELINE ]", "visor", -1,
              (0.10, 0.55, 0.30) if sim.visor_on else (0.55, 0.38, 0.08)),
@@ -1024,10 +1233,12 @@ class VisorRenderer:
             first = ["J/L slew | U/O luff | I/K hoist in/out | E hook latch/release | WASD carrier | Space brake"]
         elif sc == "trailer":
             first = ["WASD drive (S reverses) | V fwd/rear cam | Space brake"]
+        elif sc == "colony":
+            first = ["WASD nudge team/rover | 1-6 jump phase | Tab cycle sub-team | Space pause mission"]
         else:
             first = ["WASD drive | 1-3/Tab select | Space auto wander"]
         return first + [
-            f"[/] RTT | B visor/baseline | T delay | X rays | {trial_key} trial | G rec CSV | F1-F3 scenario",
+            f"[/] RTT | B visor/baseline | T delay | X rays | {trial_key} trial | G rec CSV | F1-F4 scenario",
             "C follow | R reset cam | LMB/RMB orbit | MMB pan | Scroll zoom",
         ]
 
@@ -1278,7 +1489,13 @@ class VisorApp:
             if key == KEY_ESCAPE:
                 self._running = False
             elif key == KEY_TAB:
-                sim.fleet.cycle()
+                if sim.colony is not None:
+                    sim.colony.cycle_target()
+                else:
+                    sim.fleet.cycle()
+            elif sim.colony is not None and key in tuple(K(str(d)) for d in range(1, 7)):
+                self.settings.colony_phase = key - K("1") + 1
+                self.pending_scenario = (sim.scenario, self.settings.auto_demo)
             elif key in (K("1"), K("2"), K("3")):
                 sim.fleet.select(key - K("1"))
             elif key == KEY_SPACE:
@@ -1307,8 +1524,11 @@ class VisorApp:
                 r.pilot_view = "rear" if r.pilot_view == "fwd" else "fwd"
             elif key == K("L") and (mods & MOD_SHIFT or sim.crane is None):
                 sim.toggle_trial()
-            elif key in (KEY_F1, KEY_F2, KEY_F3):
-                self.pending_scenario = (SCENARIOS[key - KEY_F1], self.settings.auto_demo)
+            elif key in (KEY_F1, KEY_F2, KEY_F3, KEY_F4):
+                name = SCENARIOS[key - KEY_F1]
+                if name == "colony":
+                    self.settings.colony_phase = 1
+                self.pending_scenario = (name, self.settings.auto_demo)
         elif action == glfw.RELEASE:
             self.keys_down[key] = False
             if key in (KEY_LSHIFT, KEY_RSHIFT):
@@ -1343,13 +1563,23 @@ class VisorApp:
     def _click(self, hit: UIRect, fx: float) -> None:
         sim = self.sim
         if hit.kind == "scenario":
-            self.pending_scenario = (SCENARIOS[hit.value], self.settings.auto_demo)
+            name = SCENARIOS[hit.value]
+            if name == "colony":
+                self.settings.colony_phase = 1
+            self.pending_scenario = (name, self.settings.auto_demo)
         elif hit.kind == "rover":
             sim.fleet.select(hit.value)
+        elif hit.kind == "colony_target" and sim.colony is not None:
+            sim.colony.set_target("g", hit.value)
+        elif hit.kind == "phase" and sim.colony is not None:
+            self.settings.colony_phase = hit.value
+            self.pending_scenario = (sim.scenario, self.settings.auto_demo)
         elif hit.kind == "auto":
             if sim.scenario == "wander":
                 sim.fleet.brake("AUTO")
             else:  # restart the deterministic scripted maneuver from reset
+                if sim.colony is not None:
+                    self.settings.colony_phase = 1
                 self.pending_scenario = (sim.scenario, True)
         elif hit.kind == "visor":
             sim.toggle_visor()

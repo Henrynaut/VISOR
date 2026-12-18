@@ -12,6 +12,7 @@ Run:
     python visor.py
     python visor.py --scenario trailer --auto-demo
     python visor.py --scenario crane --auto-demo
+    python visor.py --scenario colony --auto-demo
     python visor.py --capture-screenshots verification_artifacts
     python visor.py --capture-videos verification_artifacts/videos
 
@@ -35,15 +36,20 @@ from visor_modules.config import (
     LATENCY_MAX,
     LATENCY_MIN,
     MOONBOT_DIR,
+    SCENARIO_ALIASES,
     SCENARIOS,
+    TC_N_PHASES,
+    canonical_scenario,
 )
 from visor_modules.state import SimSettings
 
 
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="VISOR Phase 1 MuJoCo testbed (SpaceOps 2027)")
-    p.add_argument("--scenario", choices=SCENARIOS + ("all",), default="wander",
-                   help="scenario to run ('all' is only valid with --export-stp-manifest)")
+    p.add_argument("--scenario", choices=SCENARIOS + tuple(SCENARIO_ALIASES) + ("all",), default="wander",
+                   help="scenario to run (swarm=colony; 'all' only with --export-stp-manifest)")
+    p.add_argument("--colony-phase", type=int, default=1, metavar="N",
+                   help="(colony) stage the world at mission phase 1-6 (default 1)")
     p.add_argument("--operator-id", default="op01")
     p.add_argument("--latency", type=float, default=LATENCY_DEFAULT, help="initial RTT seconds (0-8)")
     p.add_argument("--mode", choices=("visor", "baseline"), default="visor")
@@ -68,7 +74,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     g = p.add_argument_group("Space Teams PRO hybrid backend (MuJoCo physics server + STP visuals)")
     g.add_argument("--export-stp-manifest", metavar="OUT_DIR", default=None,
                    help="write <scenario>_dem.npy (float32 m) + <scenario>_manifest.json for the selected "
-                        "scenario (or all three with --scenario all), then exit")
+                        "scenario (or all four with --scenario all), then exit")
     g.add_argument("--headless-bridge", action="store_true",
                    help="(with --bridge stp) run MuJoCo without a window as the physics server, streaming "
                         "STPFramePacket frames and polling reverse commands")
@@ -89,6 +95,9 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     p.add_argument("--checkpoint", default=None, help="optional forecasting/ checkpoint for VISORPredictor")
     p.add_argument("--calibrate", action="store_true", help=argparse.SUPPRESS)
     args = p.parse_args(argv)
+    if args.scenario != "all":
+        args.scenario = canonical_scenario(args.scenario)
+    args.colony_phase = int(min(max(int(args.colony_phase), 1), TC_N_PHASES))
     if args.scenario == "all" and not args.export_stp_manifest:
         p.error("--scenario all is only valid with --export-stp-manifest")
     if args.headless_bridge and args.bridge != "stp":
@@ -134,6 +143,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         stp_cmd_port=(args.stp_cmd_port if args.stp_cmd_port is not None else STP_DEFAULT_CMD_PORT) if stp_live else None,
         stp_rate_hz=args.stp_rate_hz,
         stp_wait_terrain=args.stp_wait_terrain,
+        colony_phase=args.colony_phase,
     )
     if args.export_stp_manifest or args.headless_bridge:  # hybrid backend: MuJoCo + numpy only, no GLFW / renderer
         from visor_modules.mujoco_sim.controller import run_export_stp_manifest, run_headless_bridge
@@ -175,7 +185,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if moonbot:
         print(f" MoonBot XML candidates detected ({len(moonbot)}); procedural fleet active.")
     print(f" Scenario: {args.scenario}  |  mode={args.mode}  delay={args.delay}  RTT={settings.latency_s:.2f}s")
-    print(" Keys: F1-F3 scenario | WASD | B visor | T delay | X rays | L trial | G rec | V cam | E hook | [/] RTT")
+    print(" Keys: F1-F4 scenario | WASD | B visor | T delay | X rays | L trial | G rec | V cam | E hook | [/] RTT")
     print("-" * 68)
     app = VisorApp(settings, record=args.record_rollout)
     app.run()

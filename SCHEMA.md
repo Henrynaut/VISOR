@@ -98,7 +98,7 @@ class VISORPredictor:
 | :--- | :--- | :--- |
 | `trial_id` | `str` | `<YYYYmmdd-HHMMSS>-<scenario>-<mode>-<delay>` (delay = `preview` or `sim`) |
 | `operator_id` | `str` | `--operator-id` CLI value (default `op01`) |
-| `scenario` | `str` | `wander`, `trailer` (Scenario A), or `crane` (Scenario B) |
+| `scenario` | `str` | `wander`, `trailer` (A), `crane` (B), or `colony` (C) |
 | `mode` | `str` | `VISOR` (3D affordances on) or `BASELINE` (raw scene + 2D telemetry) |
 | `rtt_ms` | `ms` | Injected round-trip latency at trial start |
 | `completion_time_s` | `s` | Simulation time from start to stop |
@@ -106,3 +106,18 @@ class VISORPredictor:
 | `boundary_breaches` | `count` | Rising-edge events: rock / berm keep-out encroachment, trailer jackknife (`|hitch_angle| > 45 deg`), payload impact outside the carrier bed |
 | `limit_breaches` | `count` | Rising-edge events: Maxon EC-i 52 current `> 9.42 A` (debounced 0.2 s), winding temp `> 85 C`, hoist tension `> 120 N` |
 | `nasa_tlx` | `0-100` | Left blank by `visor.py`; filled post-trial from the NASA-TLX questionnaire |
+
+---
+
+## 5. Scenario C Column Mapping (Colony Swarm)
+
+Scenario C (colony / swarm) **reuses** the exact 43-column rollout schema and 10-column trial schema unchanged. Physical meanings of existing columns are remapped at write time:
+
+- payload_x/y/z -- active prop: monolith (P1-P2), ORU (P3), berm-rock centroid (P4), truss (P5), cable plug (P6)
+- cable_length -- HV power-cable tendon length while laying / plugged
+- boom_yaw, boom_pitch -- svc_1 arm yaw and shoulder joints
+- hoist_tension -- active sub-team aggregate drive force (N)
+- hoist_current, hoist_temp -- peak Maxon EC-i 52 current / winding temp across the active sub-team
+- hitch_angle, trailer_x/y/yaw -- truss yaw relative to the selected cradle rover + truss world pose (P5+)
+
+Trial scenario may be colony.

@@ -21,7 +21,7 @@ VISOR bridges human oversight with heterogeneous multi-agent robotic execution b
 
 ## Target Evaluation Scenarios
 
-To address key multi-robot planetary construction gaps under realistic lunar south-pole lighting (1 to 5 deg sun elevation) and Earth-Moon round-trip delays (0 s local IVA, 2.6 s to 4.0 s nominal Earth-Moon, and 6.0 s to 8.0 s degraded relay), VISOR focuses on two primary benchmark scenarios:
+To address key multi-robot planetary construction gaps under realistic lunar south-pole lighting (1 to 5 deg sun elevation) and Earth-Moon round-trip delays (0 s local IVA, 2.6 s to 4.0 s nominal Earth-Moon, and 6.0 s to 8.0 s degraded relay), VISOR focuses on three primary benchmark scenarios:
 
 ![VISOR Target Evaluation Scenarios](Images/earlyScenarioDraft.jpeg)
 
@@ -31,12 +31,15 @@ To address key multi-robot planetary construction gaps under realistic lunar sou
 * **Scenario B: Heterogeneous Crane-to-Carrier Cargo Offloading**
   * *Challenge:* Spherical pendulum payload sway under lunar gravity (`1.62 m/s^2`), hoist motor torque/thermal spikes, and multi-robot alignment under latency.
   * *VISOR Affordances:* Ghosted suspended payload, dynamically scaling sway cone, projected color-coded drop-zone reticle on the carrier bed, and gated directional audio alerts.
+* **Scenario C: Multi-Robot Colony Expansion Swarm**
+  * *Challenge:* Seven-robot supervisory construction (scout, four pushers/graders, tug, service arm) across boulder clearing, ORU hot-swap, habitat berm grading, tandem truss transport, and HV cable commissioning under shared force/thermal limits.
+  * *VISOR Affordances:* Pad boundary ring, collective force-share cues, inter-rover keep-out pills, grounded ORU insertion corridor, curved berm target arc, tandem formation drift bar, and cable clearance / receptacle alignment gate.
 
 ---
 
 ## Scenario Concept
 
-Phase 1 MuJoCo captures from the live VISOR testbed. The stills and annotated clips below show the spatial affordances operators see during Scenario A docking, Scenario B crane offload, Baseline versus VISOR evaluation, and the multi-rover south-pole patrol.
+Phase 1 MuJoCo captures from the live VISOR testbed. The stills and annotated clips below show the spatial affordances operators see during Scenario A docking, Scenario B crane offload, Scenario C colony swarm construction, Baseline versus VISOR evaluation, and the multi-rover south-pole patrol.
 
 <table>
   <tr>
@@ -59,6 +62,16 @@ Phase 1 MuJoCo captures from the live VISOR testbed. The stills and annotated cl
       <p><em>Touchdown still with the payload seated on the carrier bed and the boom-tip Pilot Cam framing final bed fit.</em></p>
     </td>
   </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="Images/colony_swarm_boulder_push.gif" alt="Scenario C colony swarm boulder clearing with VISOR overlays" width="100%" />
+      <p><em>Scenario C: Multi-Robot Colony Expansion Swarm — 4-rover synchronized monolith push with pad-ring clearance, force-share cues, and inter-rover keep-out pills.</em></p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="Images/colony_overview_visor.png" alt="Scenario C colony overview with Habitat B work zone" width="100%" />
+      <p><em>Colony overview still of Construction Sector B with the 3x monolith on the Habitat B pad, scout overwatch, and VISOR pad-boundary ring.</em></p>
+    </td>
+  </tr>
 </table>
 
 <p align="center">
@@ -70,6 +83,21 @@ Phase 1 MuJoCo captures from the live VISOR testbed. The stills and annotated cl
   <img src="Images/crane_offload_storyboard.png" alt="Three-panel crane offload storyboard from lift to touchdown" width="100%" />
 </p>
 <p><em>Three-panel crane offload storyboard from lift through peak sway to touchdown, tracking the VISOR cone, ghost payload, and reticle across the maneuver.</em></p>
+
+<p align="center">
+  <img src="Images/colony_oru_and_berm.gif" alt="Scenario C ORU servicing and habitat berm grading" width="100%" />
+</p>
+<p><em>Scenario C ORU hot-swap with the grounded reach ring and green insertion corridor, then four graders building the protective Habitat B berm arc.</em></p>
+
+<p align="center">
+  <img src="Images/colony_truss_and_cable.gif" alt="Scenario C truss transport and cable commissioning" width="100%" />
+</p>
+<p><em>Scenario C tandem solar-truss transport with the formation drift alignment bar, then HV power-cable plug-in turning the Habitat B status beacon green.</em></p>
+
+<p align="center">
+  <img src="Images/colony_mission_storyboard.png" alt="Three-panel colony mission storyboard" width="100%" />
+</p>
+<p><em>Three-panel colony mission storyboard spanning swarm boulder clearing, protective berm grading, and Habitat B cable commissioning.</em></p>
 
 <p align="center">
   <img src="Images/wander_fleet_visor.gif" alt="Three-rover lunar south-pole patrol with VISOR overlays" width="100%" />
@@ -186,6 +214,7 @@ pip install mujoco numpy
 python visor.py                                   # 3-rover wander patrol
 python visor.py --scenario trailer --auto-demo    # Scenario A: reverse S-curve trailer backing
 python visor.py --scenario crane --auto-demo      # Scenario B: lander crane offload
+python visor.py --scenario colony --auto-demo     # Scenario C: 7-robot colony swarm (alias: --scenario swarm)
 python visor.py --scenario trailer --mode baseline --delay sim --latency 6 --operator-id op02
 ```
 
@@ -199,11 +228,11 @@ Useful flags: `--record-rollout` (10 Hz SCHEMA 2.1-2.3 CSV in `data/rollouts/`),
 
 **Hybrid backend (MuJoCo physics server + Space Teams PRO visuals):**
 ```bash
-python visor.py --scenario crane --export-stp-manifest stp_export     # <scenario>_dem.npy + <scenario>_manifest.json, then exit (--scenario all = all three)
+python visor.py --scenario crane --export-stp-manifest stp_export     # <scenario>_dem.npy + <scenario>_manifest.json, then exit (--scenario all = all four)
 python visor.py --scenario crane --bridge stp --headless-bridge --auto-demo              # no window; UDP frames -> 127.0.0.1:15000, commands <- :15001
 python visor.py --scenario trailer --bridge stp --headless-bridge --steps 500 --stp-host 192.168.1.20 --stp-port 15000 --stp-cmd-port 15001 --stp-rate-hz 30 --stp-wait-terrain
 ```
-`--export-stp-manifest OUT_DIR` builds the selected scenario (or all three) and writes the float32 DEM (meters) plus the JSON scene manifest. `--headless-bridge` (requires `--bridge stp`) steps physics in real time without GLFW, streaming `STPFramePacket`s and polling reverse commands; `--steps N` stops after N 20 ms frames (default: run until Ctrl-C). `--stp-host` (default `127.0.0.1`), `--stp-port` (`15000`), `--stp-cmd-port` (`15001`), and `--stp-rate-hz` (20-50, default 50) configure the link; `--stp-wait-terrain` (default off, so standalone runs never block) waits for STP's `terrain_ready` reply before stepping. Wire formats: `visor_modules/bridges/schemas/`.
+`--export-stp-manifest OUT_DIR` builds the selected scenario (or all four) and writes the float32 DEM (meters) plus the JSON scene manifest. `--headless-bridge` (requires `--bridge stp`) steps physics in real time without GLFW, streaming `STPFramePacket`s and polling reverse commands; `--steps N` stops after N 20 ms frames (default: run until Ctrl-C). `--stp-host` (default `127.0.0.1`), `--stp-port` (`15000`), `--stp-cmd-port` (`15001`), and `--stp-rate-hz` (20-50, default 50) configure the link; `--stp-wait-terrain` (default off, so standalone runs never block) waits for STP's `terrain_ready` reply before stepping. Wire formats: `visor_modules/bridges/schemas/`.
 
 The simulation opens a custom GLFW window over the lunar south-pole arena with procedural terrain, a multi-rover fleet, interactive HUD controls, Picture-in-Picture pilot camera, and Earth-Moon latency ghost overlays.
 
@@ -238,7 +267,7 @@ The simulation opens a custom GLFW window over the lunar south-pole arena with p
 | `T` or `[ Delay: PREVIEW ]` / `[ Delay: SIM ]` | PREVIEW = ghosts only; SIM = operator commands pass through a real timestamped RTT delay buffer |
 | `L` (`Shift+L` in crane) or `[ Start Trial ]` / `[ Stop & Log ]` | Record a trial row to `data/trials/trials.csv` (SCHEMA Section 4) |
 | `G` or `[ Rec CSV ]` | Toggle 10 Hz rollout recording to `data/rollouts/` |
-| `F1` / `F2` / `F3` or scenario buttons | Switch Wander / Scenario A Trailer / Scenario B Crane (clean rebuild) |
+| `F1` / `F2` / `F3` / `F4` or scenario buttons | Switch Wander / Scenario A Trailer / Scenario B Crane / Scenario C Colony (clean rebuild) |
 | `X` or `[ Rays: ON ]` / `[ Rays: OFF ]` | Toggle rangefinder ray overlays |
 | `E` or `[ Hook: LATCHED ]` | Scenario B hook latch / release (re-latch needs the hook on the module lugs) |
 
@@ -248,6 +277,14 @@ The simulation opens a custom GLFW window over the lunar south-pole arena with p
 | `J` / `L` | Slew boom left / right |
 | `U` / `O` | Luff boom up / down |
 | `I` / `K` | Hoist cable in / out |
+
+### Scenario C Colony
+| Input | Action |
+|-------|--------|
+| `1` – `6` or phase buttons | Jump to mission phase 1–6 (clean rebuild staged at that phase) |
+| `Tab` or sub-team buttons | Cycle Swarm Pushers / ORU Service / Truss Team / individual rovers |
+| `W` / `A` / `S` / `D` | Nudge the active sub-team or selected rover |
+| `Space` | Pause / resume the colony auto-demo mission |
 
 The predictive **ghost rover** (translucent green/cyan silhouette) is placed at the forecast pose `t + latency`. Its keep-out ring expands with latency to visualize the growing spatial uncertainty envelope.
 
