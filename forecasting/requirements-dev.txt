@@ -1,0 +1,4 @@
+# Local development with both the training and rollout dependencies.
+-r requirements.txt
+-r data_gen/requirements.txt
+pytest>=8,<10

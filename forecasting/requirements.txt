@@ -1,0 +1,3 @@
+# Training and inference only. On HPRC, load the site's CUDA PyTorch build first.
+numpy>=1.26,<3
+torch>=2.4,<3
